@@ -5,7 +5,7 @@ import { InfoTip } from "../components/InfoTip";
 import { useLive } from "../live";
 import { eventLabel, pointsText, rankTeams } from "../score";
 import { GodIcon, godName } from "../gods";
-import { attackersOf, attackTasks, groupTasks, healTasks, landless, ownedBy, targetsOf } from "../rules";
+import { attackersOf, attackTasks, groupTasks, healTasks, inPlay, landless, ownedBy, targetsOf } from "../rules";
 
 type Selection = { kind: "territory"; id: string; fromTeam?: string } | { kind: "team"; id: string } | null;
 
@@ -15,13 +15,18 @@ type Selection = { kind: "territory"; id: string; fromTeam?: string } | { kind: 
 export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
   const [board, setBoard] = useState<Board | null>(null);
   const [tasks, setTasks] = useState<PublicTask[]>([]);
+  // Until the items load, every region counts as in play (no flash of "not needed").
+  const [tasksReady, setTasksReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sel, setSel] = useState<Selection>(null);
   const [opacity, setOpacity] = useStoredOpacity();
 
   const refresh = useCallback(() => {
     fetchBoard().then(setBoard, (e) => setError(String(e.message ?? e)));
-    api.get<PublicTask[]>("/api/tasks").then(setTasks, () => {});
+    api.get<PublicTask[]>("/api/tasks").then((t) => {
+      setTasks(t);
+      setTasksReady(true);
+    }, () => {});
   }, []);
   useEffect(() => {
     refresh();
@@ -45,12 +50,13 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
   const view = useMemo(() => {
     if (!board || !sel) return { highlightIds: null, threatIds: [] as string[], selectedId: null as string | null };
     if (sel.kind === "team") {
-      return { highlightIds: ownedBy(board, sel.id).map((t) => t.id), threatIds: targetsOf(board, sel.id).map((t) => t.id), selectedId: null };
+      return { highlightIds: ownedBy(board, sel.id).map((t) => t.id), threatIds: targetsOf(board, sel.id, tasksReady ? tasks : undefined).map((t) => t.id), selectedId: null };
     }
     const t = board.territories.find((x) => x.id === sel.id);
-    const from = t ? attackersOf(board, t).flatMap((a) => a.from.map((f) => f.id)) : [];
+    const needed = !t || !tasksReady || inPlay(tasks, t);
+    const from = t && needed ? attackersOf(board, t).flatMap((a) => a.from.map((f) => f.id)) : [];
     return { highlightIds: [sel.id, ...from], threatIds: from, selectedId: sel.id };
-  }, [board, sel]);
+  }, [board, sel, tasks, tasksReady]);
 
   if (!board) return <div className="page-msg">{error ?? "Loading…"}</div>;
   const ready = board.map?.status === "ready";
@@ -121,13 +127,14 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
               board={board}
               t={selTerritory}
               tasks={tasks}
+              needed={!tasksReady || inPlay(tasks, selTerritory)}
               onClose={() => setSel(null)}
               onBack={sel?.kind === "territory" && sel.fromTeam ? () => setSel({ kind: "team", id: sel.fromTeam! }) : undefined}
               onTeam={(id) => setSel({ kind: "team", id })}
               onTerritory={pickTerritory}
             />
           ) : (
-            <TeamPanel board={board} team={selTeam!} tasks={tasks} onClose={() => setSel(null)} onTerritory={pickTerritory} />
+            <TeamPanel board={board} team={selTeam!} tasks={tasks} tasksReady={tasksReady} onClose={() => setSel(null)} onTerritory={pickTerritory} />
           )}
         </aside>
       )}
@@ -198,6 +205,7 @@ function TerritoryPanel(props: {
   board: Board;
   t: Territory;
   tasks: PublicTask[];
+  needed: boolean;
   onClose: () => void;
   onBack?: () => void;
   onTeam: (id: string) => void;
@@ -230,6 +238,16 @@ function TerritoryPanel(props: {
         onClose={props.onClose}
         onBack={props.onBack}
       />
+      {!props.needed ? (
+        <div className="gods-note">
+          <div className="gods-note-title">⚜️ Not needed by the gods</div>
+          <p>
+            The gods have no need of <strong>{t.name}</strong>. No items belong to it, so no team can hold it, attack it or be dealt it. Its lands lie quiet while
+            the war is fought elsewhere.
+          </p>
+        </div>
+      ) : (
+        <>
       <div className="detail-owner">
         {owner ? (
           <button className="link-btn" onClick={() => props.onTeam(owner.id)}>
@@ -285,14 +303,16 @@ function TerritoryPanel(props: {
           <TaskList tasks={heal} empty={`No items belong to ${t.name} yet, so nothing heals it.`} />
         </>
       )}
+        </>
+      )}
     </div>
   );
 }
 
-function TeamPanel(props: { board: Board; team: Team; tasks: PublicTask[]; onClose: () => void; onTerritory: (id: string) => void }) {
+function TeamPanel(props: { board: Board; team: Team; tasks: PublicTask[]; tasksReady: boolean; onClose: () => void; onTerritory: (id: string) => void }) {
   const { board, team, tasks } = props;
   const mine = ownedBy(board, team.id).sort((a, b) => a.name.localeCompare(b.name));
-  const targets = targetsOf(board, team.id);
+  const targets = targetsOf(board, team.id, props.tasksReady ? tasks : undefined);
   return (
     <div className="panel detail">
       <PanelHead

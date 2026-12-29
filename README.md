@@ -75,6 +75,7 @@ Nothing needs installing locally except Docker:
 
 - Dice: `1d6`, `2d4+1`, `3d8-2`, a flat number, or keep highest/lowest: `2d3kh1` rolls two d3s and keeps the higher (advantage), `2d3kl1` the lower (disadvantage), `4d6kh3+2` keeps the best three plus 2. The roll card shows every die, the dropped ones crossed out. A roll can come out to 0 (`1d3-2` deals 0, 0 or 1; anything below 0 counts as 0), but an item's best roll must be at least 1.
 - Damage is the task's dice roll; only the HP actually left counts for damage points (no overkill points).
+- A region with no active items of its own is **not needed by the gods**: it can't be dealt, given to a team ("Held by"), or attacked (even by a team with no land), and the map's side panel says so. Give it items to bring it into play.
 - A region's items only count against that region; they heal it (capped at max HP, no points) when the claiming team holds it. Deleting the region makes its group count anywhere; deleting a group makes its items ungrouped.
 - A capture sets the region's owner to the attacking team and its HP to half its base HP, rounded up (or its base or max HP: a setting). A team that loses its last region is told in its channel that it can now attack anywhere.
 - Rules are checked when the claim is made and again when it's approved (the board may have changed in between); two approvals against one region apply one after the other.

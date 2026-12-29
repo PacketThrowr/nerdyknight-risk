@@ -45,6 +45,14 @@ async function page(token) {
 const teams = await api("/api/admin/teams");
 const red = teams.find((t) => t.name === "Red Knights");
 await api(`/api/admin/teams/${red.id}`, { method: "PATCH", body: JSON.stringify({ discordChannelId: RED_CHANNEL, discordRoleId: RED_ROLE }) });
+// Varrock gets an item of its own (a region needs items to be held); Quiet Isle has none.
+{
+  const b = await (await fetch(BASE + "/api/board")).json();
+  const varrock = b.territories.find((t) => t.name === "Varrock");
+  const g = await api("/api/admin/task-groups", { method: "POST", body: JSON.stringify({ name: "Varrock drops", territoryId: varrock.id }) });
+  await api("/api/admin/tasks", { method: "POST", body: JSON.stringify({ name: "Guard drop", damage: "1d4", groupId: g.id }) });
+  await api("/api/admin/territories", { method: "POST", body: JSON.stringify({ name: "Quiet Isle", polygon: [[1500, 80], [1750, 80], [1750, 260], [1500, 260]] }) });
+}
 const admin = await page(ADMIN);
 await admin.goto(BASE + "/#/builder");
 await admin.waitForSelector(".toolbar");
@@ -172,6 +180,29 @@ await watcher.locator(".detail .info-tip-btn").first().hover();
 log("item note on hover:", await watcher.locator(".detail .info-tip-text").first().innerText(), "| visible:", await watcher.locator(".detail .info-tip-text").first().isVisible());
 await watcher.screenshot({ path: `${OUT}/public-item-note.png` });
 await watcher.screenshot({ path: `${OUT}/public-territory.png` });
+
+// A region with no items of its own: the gods' message, nothing else.
+{
+  await watcher.reload(); // the whole map in view again
+  await watcher.waitForSelector("path.leaflet-interactive");
+  await watcher.waitForTimeout(500);
+  const b = await (await fetch(BASE + "/api/board")).json();
+  const idx = b.territories.findIndex((t) => t.name === "Quiet Isle");
+  const c = await watcher.locator("path.leaflet-interactive").nth(idx).evaluate((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
+  await watcher.click('.detail button[aria-label="Close"]').catch(() => {});
+  await watcher.mouse.click(...c);
+  await watcher.waitForSelector(".gods-note");
+  log("not needed panel:", (await watcher.locator(".detail").innerText()).replace(/\s+/g, " ").slice(0, 220), "| attack sections:", await watcher.locator(".detail h4").count());
+  await watcher.waitForTimeout(900);
+  await watcher.screenshot({ path: `${OUT}/public-not-needed.png` });
+  // Back to Lumbridge for the cog below.
+  await watcher.reload();
+  await watcher.waitForSelector("path.leaflet-interactive");
+  await watcher.waitForTimeout(500);
+  const lc = await watcher.locator("path.leaflet-interactive").nth(lumbIndex).evaluate((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
+  await watcher.mouse.click(...lc);
+  await watcher.waitForSelector(".detail h4:has-text('Can be attacked by')");
+}
 
 // The map's cog: region shading.
 const fillOf = () => watcher.locator("path.leaflet-interactive").nth(lumbIndex).getAttribute("fill-opacity");

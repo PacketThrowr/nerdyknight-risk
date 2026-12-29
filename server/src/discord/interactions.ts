@@ -4,7 +4,7 @@ import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
 import { submissions, taskGroups, tasks, teams, territories } from "../db/schema.js";
 import type { LiveBus } from "../game/bus.js";
-import { approveSubmission, GameError, heldCount, rejectSubmission, standings, validTargetIds } from "../game/engine.js";
+import { approveSubmission, GameError, heldCount, inPlayIds, NOT_NEEDED, rejectSubmission, standings, validTargetIds } from "../game/engine.js";
 import { getSettings } from "../game/settings.js";
 import { createSubmission, MAX_SCREENSHOT_BYTES, teamForRoles, territoryForChannel, upsertPlayer, type DiscordPlayer } from "../game/submit.js";
 import { activeMap } from "../routes/board.js";
@@ -145,6 +145,7 @@ export async function discordRoutes(
     const t = await territoryForChannel(db, i.channel_id);
     if (!t) return ephemeral("Use /submit in a region's channel (under “NerdyKnights Risk — Regions”).");
     if (!(await getSettings(db)).running) return ephemeral("The game is paused, so claims are closed.");
+    if (!(await inPlayIds(db, [t.id])).has(t.id)) return ephemeral(`⚜️ ${NOT_NEEDED(t.name)}`);
     const { own, items } = await itemsFor(team.id, t);
     if (!own) {
       const reachable = (await validTargetIds(db, team.id)).includes(t.id);

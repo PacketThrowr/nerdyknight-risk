@@ -135,7 +135,8 @@ export function Settings() {
         <h4>Starting regions</h4>
         <p className="muted small">
           Deal every region on the map out to the teams at random, as evenly as possible. Each team gets at least the number below of regions that touch each other
-          (linked in the Map builder); the rest can be anywhere. Every region starts at its base HP. This replaces who holds what, so it only works while paused.
+          (linked in the Map builder); the rest can be anywhere. Every region starts at its base HP. Regions with no items of their own aren't needed by the gods: they
+          aren't dealt and stay unclaimed. This replaces who holds what, so it only works while paused.
         </p>
         <div className="inline-form">
           <label className="inline-label">

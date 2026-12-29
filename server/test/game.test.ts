@@ -57,16 +57,19 @@ async function world(c: Ctx) {
   const listed = (await inj("GET", "/api/admin/teams")).json();
   red = { ...red, ...listed.find((t: { id: string }) => t.id === red.id) };
   blue = { ...blue, ...listed.find((t: { id: string }) => t.id === blue.id) };
-  expect((await inj("PATCH", `/api/admin/territories/${T.A!.id}/state`, { ownerTeamId: red.id })).statusCode).toBe(200);
-  expect((await inj("PATCH", `/api/admin/territories/${T.D!.id}/state`, { ownerTeamId: blue.id })).statusCode).toBe(200);
   const bGroup = (await inj("POST", "/api/admin/task-groups", { name: "B drops", territoryId: T.B!.id })).json();
   const aGroup = (await inj("POST", "/api/admin/task-groups", { name: "A drops", territoryId: T.A!.id })).json();
   const cGroup = (await inj("POST", "/api/admin/task-groups", { name: "C drops", territoryId: T.C!.id })).json();
+  const dGroup = (await inj("POST", "/api/admin/task-groups", { name: "D drops", territoryId: T.D!.id })).json();
+  await inj("POST", "/api/admin/tasks", { name: "Fang", damage: "2", groupId: dGroup.id });
   const whip = (await inj("POST", "/api/admin/tasks", { name: "Whip", damage: "5", groupId: bGroup.id, notes: "Tradeable drop only" })).json();
   const ahrim = (await inj("POST", "/api/admin/tasks", { name: "Ahrim's hood", damage: "3", groupId: aGroup.id })).json();
   const seed = (await inj("POST", "/api/admin/tasks", { name: "Seed", damage: "4", groupId: cGroup.id })).json();
   const pet = (await inj("POST", "/api/admin/tasks", { name: "Pet", damage: "50" })).json();
   const dice = (await inj("POST", "/api/admin/tasks", { name: "Dice", damage: "2d6+1" })).json();
+  // Starting land (regions need items of their own to be held).
+  expect((await inj("PATCH", `/api/admin/territories/${T.A!.id}/state`, { ownerTeamId: red.id })).statusCode).toBe(200);
+  expect((await inj("PATCH", `/api/admin/territories/${T.D!.id}/state`, { ownerTeamId: blue.id })).statusCode).toBe(200);
   return { T, red, blue, whip, ahrim, seed, pet, dice, bGroup, inj, redRole: [red.discordRoleId as string], blueRole: [blue.discordRoleId as string] };
 }
 type World = Awaited<ReturnType<typeof world>>;
@@ -354,6 +357,38 @@ test("a roll of 0 does nothing, and says so", async () => {
   expect(embedOf(roll.body).fields).toEqual([{ name: "Result", value: "➖ No damage", inline: true }]);
   expect(await terr(ctx, w.T.B!.id)).toMatchObject({ currentHp: 10, ownerTeamId: null });
   expect(await points(ctx, w.red.id)).toBe(0);
+});
+
+test("a region with no items of its own isn't needed by the gods: not dealt, not given, not attacked", async () => {
+  ctx = await setupWithUsers();
+  const w = await world(ctx);
+  // E: next to A (Red's), no items of its own.
+  const E = (await w.inj("POST", "/api/admin/territories", { name: "E", polygon: sq(10, 300), baseHp: 10, maxHp: 15, discordChannelId: "510000000000000005" })).json();
+  await w.inj("POST", "/api/admin/links", { aId: w.T.A!.id, bId: E.id });
+  ctx.discord.channels.push({ id: "510000000000000005", name: "e", type: 0, parent_id: null, position: 0 });
+  // Can't be given to a team.
+  const given = await w.inj("PATCH", `/api/admin/territories/${E.id}/state`, { ownerTeamId: w.red.id });
+  expect(given.statusCode).toBe(400);
+  expect(given.json().error).toMatch(/The gods have no need of E: no items belong to it.*Give it items in Manage tasks first/);
+  // Can't be attacked: not a target, even with items for any region, even for a team with no land.
+  await start(ctx);
+  expect((await cmd(ctx, "targets", OTHER_CH, w.redRole)).data.content).not.toMatch(/\*\*E\*\*/);
+  expect((await cmd(ctx, "submit", "510000000000000005", w.redRole)).data.content).toBe("⚜️ The gods have no need of E: no items belong to it, so no team can hold or attack it.");
+  expect((await claim(ctx, { territoryId: E.id, channel: "510000000000000005", taskId: w.pet.id, roles: w.redRole })).reply!.content).toMatch(/The gods have no need of E/);
+  await w.inj("PATCH", `/api/admin/territories/${w.T.D!.id}/state`, { ownerTeamId: null }); // Blue: no land now
+  expect((await cmd(ctx, "targets", OTHER_CH, w.blueRole, RIVAL)).data.content).not.toMatch(/\*\*E\*\*/);
+  // Not dealt: the four needed regions are; E stays unclaimed.
+  await ctx.app.inject({ method: "POST", url: "/api/admin/game", cookies: ctx.admin, payload: { running: false } });
+  const current = (await w.inj("GET", "/api/admin/settings")).json();
+  await w.inj("PUT", "/api/admin/settings", { ...current, running: undefined, setup: { minConnected: 1 } });
+  const dealt = (await ctx.app.inject({ method: "POST", url: "/api/admin/game/randomize", cookies: ctx.admin })).json();
+  expect(dealt.teams.reduce((a: number, t: { regions: number }) => a + t.regions, 0)).toBe(4);
+  expect((await terr(ctx, E.id)).ownerTeamId).toBeNull();
+  expect((await ctx.app.inject("/api/events")).json()[0]).toMatchObject({ type: "dealt", data: { regions: 4, notNeeded: 1 } });
+  // Give E an item: it's needed again.
+  const eGroup = (await w.inj("POST", "/api/admin/task-groups", { name: "E drops", territoryId: E.id })).json();
+  await w.inj("POST", "/api/admin/tasks", { name: "Egg", damage: "1", groupId: eGroup.id });
+  expect((await w.inj("PATCH", `/api/admin/territories/${E.id}/state`, { ownerTeamId: w.red.id })).statusCode).toBe(200);
 });
 
 test("a configured staff role replaces the name rule", async () => {
@@ -898,6 +933,7 @@ test("public: items with their map region, region channels, map credit; no websi
     ["Ahrim's hood", "A drops", "A"],
     ["Whip", "B drops", "B"],
     ["Seed", "C drops", "C"],
+    ["Fang", "D drops", "D"],
     ["Dice", null, null],
     ["Pet", null, null],
   ]);

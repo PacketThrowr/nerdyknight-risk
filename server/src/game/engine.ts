@@ -56,6 +56,21 @@ export async function heldCount(db: DbOrTx, teamId: string) {
 //   to one it holds. A team that holds nothing may attack anywhere (to get
 //   back into the game). A region's items only count against that region.
 // - heal: its own territory, with that region's items.
+// A region is in play only if at least one active item belongs to it.
+// Regions with none are "not needed by the gods": nobody can be dealt them,
+// be given them, or attack them.
+const IN_PLAY = (t: string) =>
+  sql.raw(`exists (select 1 from tasks k join task_groups g on g.id = k.group_id where g.territory_id = ${t}.id and k.is_active)`);
+export const NOT_NEEDED = (name: string) => `The gods have no need of ${name}: no items belong to it, so no team can hold or attack it.`;
+
+export async function inPlayIds(db: DbOrTx, territoryIds: string[]): Promise<Set<string>> {
+  if (!territoryIds.length) return new Set();
+  const rows = await db.execute<{ id: string }>(sql`
+    select t.id from ${territories} t where t.id in (${sql.join(territoryIds.map((id) => sql`${id}`), sql`, `)}) and ${IN_PLAY("t")}
+  `);
+  return new Set(rows.map((r) => r.id));
+}
+
 export async function targetsFor(db: DbOrTx, teamId: string, taskId?: string): Promise<{ attack: string[]; heal: string[] }> {
   const home = taskId ? await taskTerritory(db, taskId) : null;
   const anywhere = (await heldCount(db, teamId)) === 0;
@@ -64,6 +79,7 @@ export async function targetsFor(db: DbOrTx, teamId: string, taskId?: string): P
         select t.id from ${territories} t
         join ${maps} m on m.id = t.map_id and m.is_active
         where t.owner_team_id is distinct from ${teamId}
+          and ${IN_PLAY("t")}
           ${home ? sql`and t.id = ${home.id}` : sql``}
       `)
     : await db.execute<{ id: string }>(sql`
@@ -74,6 +90,7 @@ export async function targetsFor(db: DbOrTx, teamId: string, taskId?: string): P
         join ${territories} mine on mine.id = case when l.a_id = t.id then l.b_id else l.a_id end
         where mine.owner_team_id = ${teamId}
           and t.owner_team_id is distinct from ${teamId}
+          and ${IN_PLAY("t")}
           ${home ? sql`and t.id = ${home.id}` : sql``}
       `);
   const heal = home
@@ -100,6 +117,7 @@ export async function targetProblem(db: DbOrTx, teamId: string, taskId: string, 
     return null;
   }
   if (home && home.id !== target.id) return `That item belongs to ${home.name}, so it only counts there.`;
+  if (!(await inPlayIds(db, [target.id])).has(target.id)) return NOT_NEEDED(target.name);
   if (!(await validTargetIds(db, teamId, taskId)).includes(target.id)) return `${target.name} isn't next to any region your team holds.`;
   return null;
 }
@@ -361,6 +379,7 @@ export async function adminSetTerritory(
       if (opts.ownerTeamId) {
         const [team] = await tx.select().from(teams).where(eq(teams.id, opts.ownerTeamId));
         if (!team) throw new GameError("No such team.", 400);
+        if (!(await inPlayIds(tx, [t.id])).has(t.id)) throw new GameError(`${NOT_NEEDED(t.name)} Give it items in Manage tasks first.`, 400);
         teamName = team.name;
       }
       set.ownerTeamId = opts.ownerTeamId;
@@ -391,8 +410,12 @@ export async function randomizeStart(db: Db, opts: { actorUserId: string; rng?: 
   if (settings.running) throw new GameError("Pause the game first: dealing regions replaces who holds what.");
   const [map] = await db.select().from(maps).where(eq(maps.isActive, true));
   if (!map) throw new GameError("Upload a map first.");
-  const regionRows = await db.select().from(territories).where(eq(territories.mapId, map.id));
+  const allRegions = await db.select().from(territories).where(eq(territories.mapId, map.id));
+  // Only regions the gods need (with items of their own) are dealt; the rest end up unclaimed.
+  const needed = await inPlayIds(db, allRegions.map((t) => t.id));
+  const regionRows = allRegions.filter((t) => needed.has(t.id));
   const ids = regionRows.map((t) => t.id);
+  if (!ids.length && allRegions.length) throw new GameError("No region has items of its own yet, so there's nothing to deal. Add item groups for regions in Manage tasks.", 400);
   const links = (await db.select().from(territoryLinks)).filter((l) => ids.includes(l.aId)).map((l) => [l.aId, l.bId] as [string, string]);
   const teamRows = await db.select().from(teams).orderBy(teams.name);
   let dealt: Map<string, string[]>;
@@ -404,12 +427,16 @@ export async function randomizeStart(db: Db, opts: { actorUserId: string; rng?: 
   }
   const written = await db.transaction(async (tx) => {
     const now = new Date();
+    for (const t of allRegions)
+      if (!needed.has(t.id) && t.ownerTeamId) await tx.update(territories).set({ ownerTeamId: null, currentHp: t.baseHp, capturedAt: null, updatedAt: now }).where(eq(territories.id, t.id));
     for (const [teamId, list] of dealt)
       for (const id of list) {
         const t = regionRows.find((r) => r.id === id)!;
         await tx.update(territories).set({ ownerTeamId: teamId, currentHp: t.baseHp, capturedAt: now, updatedAt: now }).where(eq(territories.id, id));
       }
-    return addEvents(tx, [{ type: "dealt", actorUserId: opts.actorUserId, data: { teams: teamRows.length, regions: ids.length, minConnected: settings.setup.minConnected } }]);
+    return addEvents(tx, [
+      { type: "dealt", actorUserId: opts.actorUserId, data: { teams: teamRows.length, regions: ids.length, notNeeded: allRegions.length - ids.length, minConnected: settings.setup.minConnected } },
+    ]);
   });
   publish(opts.bus, written);
   return teamRows.map((t) => ({ team: t.name, regions: dealt.get(t.id)!.length, touching: largestGroup(dealt.get(t.id)!, links) }));

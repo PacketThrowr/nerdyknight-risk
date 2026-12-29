@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { fetchBoard, type Board, type Territory } from "../api";
+import { api, fetchBoard, type Board, type PublicTask, type Territory } from "../api";
+import { inPlay } from "../rules";
 import { useLive } from "../live";
 import { pointsText, rankTeams } from "../score";
 import { GodIcon, godName } from "../gods";
@@ -7,7 +8,11 @@ import { GodIcon, godName } from "../gods";
 // Public: each team's land by region, with HP, and what it can attack next.
 export function TeamsView() {
   const [board, setBoard] = useState<Board | null>(null);
-  const refresh = useCallback(() => void fetchBoard().then(setBoard, () => {}), []);
+  const [tasks, setTasks] = useState<PublicTask[] | null>(null);
+  const refresh = useCallback(() => {
+    void fetchBoard().then(setBoard, () => {});
+    void api.get<PublicTask[]>("/api/tasks").then(setTasks, () => {});
+  }, []);
   useEffect(refresh, [refresh]);
   useLive({ onBoard: refresh });
 
@@ -31,7 +36,8 @@ export function TeamsView() {
           const held = board.territories.filter((t) => t.ownerTeamId === team.id);
           // A team with no land may attack any region, to get back in.
           const targets = (held.length ? [...new Set(held.flatMap((t) => neighbours(t.id)))].map((id) => byId.get(id)!) : board.territories)
-            .filter((t) => t && t.ownerTeamId !== team.id)
+            // Regions the gods have no need of (no items of their own) can't be attacked.
+            .filter((t) => t && t.ownerTeamId !== team.id && (!tasks || inPlay(tasks, t)))
             .sort((a, b) => a.currentHp - b.currentHp);
           const regions = new Map<string, Territory[]>();
           for (const t of held) regions.set(regionName(t.regionId), [...(regions.get(regionName(t.regionId)) ?? []), t]);

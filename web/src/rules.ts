@@ -15,6 +15,10 @@ export function neighbours(board: Board, id: string): string[] {
   return out;
 }
 
+// A region is in play only if items of its own exist; the rest are "not
+// needed by the gods": nobody holds or attacks them.
+export const inPlay = (tasks: PublicTask[], t: Territory) => tasks.some((k) => k.territory?.id === t.id);
+
 // Teams that hold nothing: they may attack any region.
 export const landless = (board: Board) => board.teams.filter((x) => !board.territories.some((t) => t.ownerTeamId === x.id));
 
@@ -42,15 +46,16 @@ export const healTasks = (tasks: PublicTask[], t: Territory) => tasks.filter((k)
 export const ownedBy = (board: Board, teamId: string) => board.territories.filter((t) => t.ownerTeamId === teamId);
 
 // Territories a team can attack.
-export function targetsOf(board: Board, teamId: string): Territory[] {
+export function targetsOf(board: Board, teamId: string, tasks?: PublicTask[]): Territory[] {
   const mine = new Set(ownedBy(board, teamId).map((t) => t.id));
-  if (!mine.size) return [...board.territories].sort((a, b) => a.currentHp - b.currentHp || a.name.localeCompare(b.name));
+  const needed = (t: Territory) => !tasks || inPlay(tasks, t);
+  if (!mine.size) return board.territories.filter((t) => needed(t)).sort((a, b) => a.currentHp - b.currentHp || a.name.localeCompare(b.name));
   const ids = new Set<string>();
   for (const [a, b] of board.links) {
     if (mine.has(a) && !mine.has(b)) ids.add(b);
     if (mine.has(b) && !mine.has(a)) ids.add(a);
   }
-  return board.territories.filter((t) => ids.has(t.id)).sort((a, b) => a.currentHp - b.currentHp || a.name.localeCompare(b.name));
+  return board.territories.filter((t) => ids.has(t.id) && needed(t)).sort((a, b) => a.currentHp - b.currentHp || a.name.localeCompare(b.name));
 }
 
 // Tasks grouped for display: each group (with its region), then the ungrouped ones.

@@ -287,3 +287,8 @@ code { background: #222733; padding: 1px 5px; border-radius: 4px; }
 
 /* Clicking a region must not draw the browser's focus box around it. */
 .leaflet-interactive:focus { outline: none; }
+
+/* A region no items belong to: "not needed by the gods". */
+.gods-note { margin-top: 12px; padding: 12px 14px; border-radius: 10px; border: 1px solid #b89a4a; background: linear-gradient(180deg, rgba(184, 154, 74, 0.16), rgba(184, 154, 74, 0.05)); }
+.gods-note-title { font-weight: 700; color: #e8cf7a; letter-spacing: 0.03em; margin-bottom: 6px; }
+.gods-note p { margin: 0; font-size: 13px; color: #d9dce3; line-height: 1.5; font-style: italic; }
