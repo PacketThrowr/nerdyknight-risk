@@ -1,0 +1,221 @@
+import { useEffect, useRef } from "react";
+import L from "leaflet";
+import "@geoman-io/leaflet-geoman-free";
+import "@geoman-io/leaflet-geoman-free/dist/leaflet-geoman.css";
+import type { Board, Point, Territory } from "../api";
+
+// The game map is a flat image: CRS.Simple, and every stored coordinate is a
+// pixel of the original image. At maxZoom one image pixel is one screen pixel.
+export interface BoardMapProps {
+  board: Board;
+  builder?: boolean;
+  selectedId?: string | null;
+  onSelect?: (id: string | null) => void;
+  // Link mode: clicks pick territories to link instead of selecting them.
+  linkFrom?: string | null;
+  linkMode?: boolean;
+  onLinkClick?: (id: string) => void;
+  // Draw mode: the next polygon drawn is reported, then removed.
+  drawing?: boolean;
+  onDrawn?: (points: Point[]) => void;
+  // Shape editing for one territory; every change is reported.
+  editingId?: string | null;
+  onEdited?: (points: Point[]) => void;
+}
+
+const NEUTRAL = "#8a8f9c";
+
+export function centroid(poly: Point[]): Point {
+  let a = 0, cx = 0, cy = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x1, y1] = poly[i]!;
+    const [x2, y2] = poly[(i + 1) % poly.length]!;
+    const f = x1 * y2 - x2 * y1;
+    a += f;
+    cx += (x1 + x2) * f;
+    cy += (y1 + y2) * f;
+  }
+  if (Math.abs(a) < 1e-6) {
+    const n = poly.length;
+    return [poly.reduce((s, p) => s + p[0], 0) / n, poly.reduce((s, p) => s + p[1], 0) / n];
+  }
+  return [cx / (3 * a), cy / (3 * a)];
+}
+
+function fillFor(t: Territory, board: Board): string {
+  if (t.ownerTeamId) return board.teams.find((x) => x.id === t.ownerTeamId)?.color ?? NEUTRAL;
+  if (t.regionId) return board.regions.find((r) => r.id === t.regionId)?.color ?? NEUTRAL;
+  return NEUTRAL;
+}
+
+export function BoardMap(props: BoardMapProps) {
+  const { board } = props;
+  const el = useRef<HTMLDivElement>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const tilesRef = useRef<{ id: string; layer: L.TileLayer } | null>(null);
+  const shapes = useRef(L.layerGroup());
+  const lines = useRef(L.layerGroup());
+  const layerById = useRef(new Map<string, L.Polygon>());
+  const fitRef = useRef<L.LatLngBounds | null>(null);
+  const touchedRef = useRef(false);
+  // Latest props for event handlers registered once.
+  const live = useRef(props);
+  live.current = props;
+
+  const maxZoom = board.map?.maxZoom ?? 0;
+  const toLatLng = (map: L.Map, [x, y]: Point) => map.unproject([x, y], maxZoom);
+  const toPoint = (map: L.Map, ll: L.LatLng): Point => {
+    const p = map.project(ll, maxZoom);
+    return [Math.round(p.x), Math.round(p.y)];
+  };
+
+  // Create the Leaflet map once.
+  useEffect(() => {
+    const map = L.map(el.current!, { crs: L.CRS.Simple, zoomSnap: 0.25, attributionControl: false, minZoom: -2 });
+    map.setView([0, 0], 0);
+    shapes.current.addTo(map);
+    lines.current.addTo(map);
+    map.on("click", () => {
+      const p = live.current;
+      if (!p.drawing && !p.linkMode) p.onSelect?.(null);
+    });
+    mapRef.current = map;
+    // Keep Leaflet's idea of its size in step with the page layout (toolbars
+    // and side panels change height as you work), keeping the view centred.
+    // Until someone moves the map themselves, keep the whole image fitted to
+    // the panel; afterwards keep their view.
+    const touched = () => (touchedRef.current = true);
+    el.current!.addEventListener("pointerdown", touched);
+    el.current!.addEventListener("wheel", touched, { passive: true });
+    const resize = new ResizeObserver(() => {
+      map.invalidateSize({ pan: true, animate: false });
+      if (!touchedRef.current && fitRef.current) map.fitBounds(fitRef.current, { animate: false });
+    });
+    resize.observe(el.current!);
+    return () => {
+      resize.disconnect();
+      map.remove();
+      mapRef.current = null;
+      tilesRef.current = null;
+    };
+  }, []);
+
+  // Tiles and view: only when the map image changes.
+  useEffect(() => {
+    const map = mapRef.current!;
+    const m = board.map;
+    if (tilesRef.current && tilesRef.current.id !== m?.id) {
+      tilesRef.current.layer.remove();
+      tilesRef.current = null;
+    }
+    if (!m || m.status !== "ready" || tilesRef.current) return;
+    const bounds = L.latLngBounds(map.unproject([0, m.height], m.maxZoom), map.unproject([m.width, 0], m.maxZoom));
+    const layer = L.tileLayer(m.tileUrl, {
+      minZoom: -2,
+      maxZoom: m.maxZoom + 2,
+      maxNativeZoom: m.maxZoom,
+      minNativeZoom: 0,
+      noWrap: true,
+      bounds,
+      errorTileUrl: m.blankTileUrl,
+      tileSize: 256,
+    }).addTo(map);
+    tilesRef.current = { id: m.id, layer };
+    map.setMaxZoom(m.maxZoom + 2);
+    map.setMaxBounds(bounds.pad(0.25));
+    fitRef.current = bounds;
+    touchedRef.current = false;
+    map.fitBounds(bounds, { animate: false });
+  }, [board.map?.id, board.map?.status]);
+
+  // Territories and links: redraw whenever the board or selection changes.
+  useEffect(() => {
+    const map = mapRef.current!;
+    shapes.current.clearLayers();
+    lines.current.clearLayers();
+    layerById.current.clear();
+    if (!board.map) return;
+
+    const centres = new Map<string, L.LatLng>();
+    for (const t of board.territories) {
+      const selected = t.id === props.selectedId;
+      const linkSource = t.id === props.linkFrom;
+      const color = fillFor(t, board);
+      const poly = L.polygon(
+        t.polygon.map((p) => toLatLng(map, p)),
+        {
+          color: selected || linkSource ? "#f5d76e" : "#111",
+          weight: selected || linkSource ? 3 : 1.5,
+          fillColor: color,
+          fillOpacity: t.ownerTeamId ? 0.55 : 0.35,
+          bubblingMouseEvents: false,
+        },
+      );
+      poly.bindTooltip(
+        `<strong>${escapeHtml(t.name)}</strong><br>${t.currentHp}/${t.maxHp} HP` +
+          (t.ownerTeamId ? `<br>${escapeHtml(board.teams.find((x) => x.id === t.ownerTeamId)?.name ?? "")}` : ""),
+        { sticky: true, direction: "top" },
+      );
+      poly.on("click", () => {
+        const p = live.current;
+        if (p.drawing) return;
+        if (p.linkMode) p.onLinkClick?.(t.id);
+        else p.onSelect?.(t.id);
+      });
+      poly.addTo(shapes.current);
+      layerById.current.set(t.id, poly);
+      centres.set(t.id, toLatLng(map, centroid(t.polygon)));
+    }
+    for (const [a, b] of board.links) {
+      const ca = centres.get(a), cb = centres.get(b);
+      if (!ca || !cb) continue;
+      L.polyline([ca, cb], { color: "#f5d76e", weight: 2, opacity: 0.8, dashArray: "6 6", interactive: false }).addTo(lines.current);
+    }
+  }, [board, props.selectedId, props.linkFrom]);
+
+  // Draw a new territory.
+  useEffect(() => {
+    const map = mapRef.current!;
+    if (!props.drawing) return;
+    map.pm.enableDraw("Polygon", { snappable: true, snapDistance: 12, allowSelfIntersection: false, templineStyle: { color: "#f5d76e" }, hintlineStyle: { color: "#f5d76e", dashArray: [5, 5] } });
+    const onCreate = (e: { layer: L.Layer }) => {
+      const latlngs = (e.layer as L.Polygon).getLatLngs()[0] as L.LatLng[];
+      e.layer.remove();
+      live.current.onDrawn?.(latlngs.map((ll) => toPoint(map, ll)));
+    };
+    map.on("pm:create", onCreate);
+    return () => {
+      map.off("pm:create", onCreate);
+      map.pm.disableDraw();
+    };
+  }, [props.drawing, maxZoom]);
+
+  // Reshape one territory.
+  useEffect(() => {
+    const layer = props.editingId ? layerById.current.get(props.editingId) : undefined;
+    if (!layer) return;
+    const report = () => {
+      const latlngs = layer.getLatLngs()[0] as L.LatLng[];
+      live.current.onEdited?.(latlngs.map((ll) => toPoint(mapRef.current!, ll)));
+    };
+    layer.pm.enable({ allowSelfIntersection: false, snappable: true });
+    layer.on("pm:edit", report);
+    return () => {
+      layer.off("pm:edit", report);
+      layer.pm.disable();
+    };
+  }, [props.editingId, board]);
+
+  // Leaflet adds its own classes to the element it's given; React must never
+  // rewrite that element's className, or Leaflet's styles (and clicks on
+  // territories) break. Mode classes go on the wrapper instead.
+  return (
+    <div className={`map${props.linkMode ? " map-linking" : ""}`}>
+      <div ref={el} className="map-canvas" />
+    </div>
+  );
+}
+
+function escapeHtml(s: string) {
+  return s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
+}

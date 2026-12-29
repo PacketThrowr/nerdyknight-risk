@@ -7,8 +7,8 @@ A team territory-capture game for the NerdyKnights OSRS clan. Teams attack terri
 | Milestone | What | State |
 |---|---|---|
 | 1. Skeleton | Discord login (admins from a Discord role), database, health checks, empty map, container image, CI | **done** |
-| 2. Map builder | Upload a map image (tiled on the server), draw territories, group them into regions, link neighbours; manage teams, players and tasks | next |
-| 3. Game engine | Submissions, approval, dice damage, captures, HP regeneration and points (both set in the admin GUI), event log, live map updates | |
+| 2. Map builder | Upload a map image (tiled on the server), draw territories, group them into regions, link neighbours; manage teams, players and tasks | **done** |
+| 3. Game engine | Submissions, approval, dice damage, captures, HP regeneration and points (both set in the admin GUI), event log, live map updates | next |
 | 4. Discord bot | Submissions from a channel, capture announcements, team-role sync | |
 | 5. Polish | Standings, timeline replay, stats | |
 
@@ -25,6 +25,7 @@ server/   Fastify API (TypeScript): Discord OAuth, sessions, game logic; serves 
   src/db/schema.ts   Drizzle schema; migrations in server/drizzle (applied at startup)
 web/      React + Vite + Leaflet (flat-map CRS, for an uploaded image)
 scripts/test.sh      typecheck + tests + build in containers (Postgres 18, Node 24)
+e2e/run.sh           browser test (Playwright) of the map, builder, teams and tasks pages
 Dockerfile           one image for the web app and API
 .github/workflows/image.yml   tests, then pushes ghcr.io/packetthrowr/nerdyknight-risk:<sha> and :main
 ```
@@ -35,7 +36,18 @@ Nothing needs installing locally except Docker:
 
 ```bash
 ./scripts/test.sh            # typecheck, tests against a throwaway Postgres, production build
+./e2e/run.sh                 # full stack + Chromium: draws territories, links them, etc.; screenshots in e2e/out/
 ```
+
+### Using the map builder (admins)
+
+1. **Map builder → Map image:** upload the map (PNG, JPEG or WebP, up to 16384 px a side). It's cut into tiles in the background; the first map becomes the board.
+2. **Regions:** add the regions (name and colour).
+3. **Draw territory:** click the corners on the map, then click the first corner again to finish. Name it, pick its region and HP.
+4. **Link neighbours:** click a territory, then each of its neighbours. Clicking an existing neighbour unlinks it. A territory without links can't be attacked.
+5. **Select:** click a territory to rename it, change its region or HP, reshape it ("Edit shape"), or remove links.
+6. **Teams:** create teams and pick each player's team (players appear after their first login).
+7. **Tasks:** list the tasks and their damage dice (`1d6`, `2d4+1`, `3`).
 
 After changing `server/src/db/schema.ts`, generate a migration (inside Node 24), then commit the new file in `server/drizzle/`:
 

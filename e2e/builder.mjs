@@ -1,0 +1,108 @@
+// Browser test of the public map and the admin pages (map builder, teams,
+// tasks) against a running stack. Run it with ./e2e/run.sh, which builds the
+// image, starts Postgres + the app, seeds an admin session and a map.
+import { chromium } from "playwright";
+const BASE = "http://localhost:58091";
+const OUT = process.env.OUT ?? "/out";
+const log = (...a) => console.log(...a);
+const api = (p) => fetch(BASE + p, { headers: { cookie: "nkr_session=e2e-admin-token-0123456789abcdef" } }).then((r) => r.json());
+
+const browser = await chromium.launch();
+const ctx = await browser.newContext({ viewport: { width: 1400, height: 850 } });
+const page = await ctx.newPage();
+const errors = [];
+page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+page.on("pageerror", (e) => errors.push(String(e)));
+
+// 1. Visitor: public map with tiles, and a login button.
+await page.goto(BASE + "/");
+await page.waitForSelector(".leaflet-tile-loaded", { timeout: 15000 });
+log("visitor: tiles loaded =", await page.locator(".leaflet-tile-loaded").count(), "| login button:", await page.locator("text=Log in with Discord").count());
+
+// 2. Admin: builder.
+await ctx.addCookies([{ name: "nkr_session", value: "e2e-admin-token-0123456789abcdef", url: BASE }]);
+await page.goto(BASE + "/#/builder");
+await page.reload();
+await page.waitForSelector(".toolbar");
+log("admin nav:", await page.locator(".nav a").allInnerTexts());
+
+// Region.
+await page.fill('input[placeholder="New region"]', "Misthalin");
+await page.click('form.inline-form button:has-text("Add")');
+await page.waitForSelector("text=Misthalin");
+
+// Draw two territories by clicking corners on the map.
+const box = await page.locator(".map-canvas").boundingBox();
+async function draw(name, cx, cy) {
+  await page.click('button:has-text("Draw territory")');
+  const pts = [[-60, -50], [60, -50], [60, 50], [-60, 50]].map(([dx, dy]) => [box.x + cx + dx, box.y + cy + dy]);
+  // Move like a hand does (Geoman places corners where its hint marker follows the mouse).
+  for (const [x, y] of pts) { await page.mouse.move(x, y, { steps: 8 }); await page.waitForTimeout(60); await page.mouse.click(x, y); await page.waitForTimeout(150); }
+  await page.locator(".marker-icon:not(.cursor-marker)").first().click(); // close on the first corner
+  await page.waitForSelector("text=New territory", { timeout: 5000 });
+  await page.fill(".panel input[required][maxlength='80']", name);
+  await page.selectOption(".panel select", { label: "Misthalin" });
+  await page.click('button:has-text("Add territory")');
+  await page.waitForSelector(`.panel h3:has-text("${name}")`);
+}
+await draw("Varrock", box.width * 0.35, box.height * 0.45);
+await draw("Lumbridge", box.width * 0.6, box.height * 0.55);
+let board = await api("/api/board");
+log("territories:", board.territories.map((t) => `${t.name} region=${t.regionId ? "yes" : "no"} pts=${t.polygon.length} first=${JSON.stringify(t.polygon[0])}`));
+log("in bounds:", board.territories.every((t) => t.polygon.every(([x, y]) => x >= 0 && y >= 0 && x <= 2000 && y <= 1200)));
+// Each drawn square must be axis-aligned: 2 distinct xs and 2 distinct ys.
+log("shapes are the drawn rectangles:", board.territories.every((t) => new Set(t.polygon.map((p) => p[0])).size === 2 && new Set(t.polygon.map((p) => p[1])).size === 2));
+
+// Link them: click A then B in link mode, where each is actually drawn.
+await page.click('button:has-text("Link neighbours")');
+const centres = await page.locator("path.leaflet-interactive").evaluateAll((els) =>
+  els.map((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }),
+);
+log("shapes on screen:", centres.length);
+await page.mouse.click(...centres[0]);
+await page.waitForTimeout(300);
+await page.mouse.click(...centres[1]);
+await page.waitForSelector("text=Linked", { timeout: 5000 });
+board = await api("/api/board");
+log("links:", board.links.length);
+
+// Select Varrock: panel shows its neighbour.
+await page.click('button:has-text("Select")');
+await page.mouse.click(...centres[0]);
+await page.waitForSelector('.panel h4:has-text("Neighbours (1)")', { timeout: 5000 });
+log("selected:", await page.locator(".builder-side .panel h3").first().innerText());
+log("selected panel neighbours:", await page.locator(".chips li").allInnerTexts());
+await page.screenshot({ path: `${OUT}/builder.png` });
+
+// 3. Teams: add one, put the player on it.
+await page.goto(BASE + "/#/teams");
+await page.fill('input[placeholder="New team"]', "Red Knights");
+await page.click('form.inline-form button:has-text("Add")');
+await page.waitForSelector("text=Red Knights");
+await page.selectOption('select[aria-label="Knight Player\'s team"]', { label: "Red Knights" });
+await page.waitForTimeout(500);
+log("team members:", (await api("/api/board")).teams.map((t) => `${t.name}:${t.members}`));
+await page.screenshot({ path: `${OUT}/teams.png` });
+
+// 4. Tasks: a good one and a bad one.
+await page.goto(BASE + "/#/tasks");
+await page.fill('input[placeholder^="Task"]', "Abyssal whip drop");
+await page.fill('input[placeholder="Category"]', "Slayer");
+await page.fill('input[placeholder="Damage"]', " 2D6 + 1 ");
+await page.click('button:has-text("Add task")');
+await page.waitForSelector("text=Abyssal whip drop");
+await page.fill('input[placeholder^="Task"]', "Bad dice");
+await page.fill('input[placeholder="Damage"]', "lots");
+await page.click('button:has-text("Add task")');
+await page.waitForSelector(".notice", { timeout: 5000 });
+log("task error shown:", await page.locator(".notice").innerText());
+log("tasks:", (await api("/api/admin/tasks")).map((t) => `${t.name}=${t.damage}`));
+
+// 5. Public map now shows territories and the team legend.
+await page.goto(BASE + "/");
+await page.waitForSelector("path.leaflet-interactive");
+log("public: territory shapes =", await page.locator("path.leaflet-interactive").count(), "| legend:", await page.locator(".legend li").allInnerTexts());
+await page.screenshot({ path: `${OUT}/public.png` });
+
+log("browser errors:", errors.length ? errors : "none");
+await browser.close();

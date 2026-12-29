@@ -4,6 +4,10 @@ import { loadConfig, type Config } from "../src/config.js";
 import { createDb, runMigrations } from "../src/db/client.js";
 import { buildApp } from "../src/app.js";
 import type { FetchLike } from "../src/auth/discord.js";
+import { MapJobs } from "../src/routes/admin.js";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 export const GUILD = "111111111111111111";
 export const ADMIN_ROLE = "222222222222222222";
@@ -46,16 +50,28 @@ export function fakeDiscord(state: { user: FakeDiscordUser; tokenOk?: boolean })
   }) as FetchLike;
 }
 
-export async function setup(config: Config, fetchImpl: FetchLike): Promise<{ app: FastifyInstance; close: () => Promise<void> }> {
+export async function setup(
+  config: Config,
+  fetchImpl: FetchLike,
+): Promise<{ app: FastifyInstance; jobs: MapJobs; config: Config; close: () => Promise<void> }> {
+  const dataDir = await mkdtemp(join(tmpdir(), "nkr-test-"));
+  config = { ...config, DATA_DIR: dataDir };
   const { db, sql } = createDb(config.DATABASE_URL);
   await runMigrations(db);
-  await db.execute(dsql`truncate users, sessions, settings cascade`);
-  const app = await buildApp({ config, db, sql, fetchImpl, logger: false });
+  await db.execute(
+    dsql`truncate users, sessions, settings, maps, regions, teams, territories, territory_links, team_members, tasks cascade`,
+  );
+  const jobs = new MapJobs();
+  const app = await buildApp({ config, db, sql, fetchImpl, logger: false, jobs });
   return {
     app,
+    jobs,
+    config,
     close: async () => {
+      await jobs.idle();
       await app.close();
       await sql.end({ timeout: 5 });
+      await rm(dataDir, { recursive: true, force: true });
     },
   };
 }
@@ -72,4 +88,14 @@ export async function login(app: FastifyInstance) {
   });
   const session = cb.cookies.find((c) => c.name === "nkr_session")?.value;
   return { start, cb, session };
+}
+
+// An app with one admin and one player logged in; returns their cookies.
+export async function setupWithUsers() {
+  const state = { user: { id: "1", username: "admin", member: { roles: [ADMIN_ROLE] } } as FakeDiscordUser };
+  const ctx = await setup(testConfig(), fakeDiscord(state));
+  const admin = (await login(ctx.app)).session!;
+  state.user = { id: "2", username: "player", member: { roles: [] } };
+  const player = (await login(ctx.app)).session!;
+  return { ...ctx, admin: { nkr_session: admin }, player: { nkr_session: player } };
 }
