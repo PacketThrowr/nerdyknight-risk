@@ -10,7 +10,7 @@ test.each([
   expect(parseDice(input)).toEqual(expected);
 });
 
-test.each(["", "d6", "1d1", "0d6", "21d6", "1d101", "1d6+", "1d6*2", "abc", "0", "1d2-2", "1d6-6", "101", "1d6+101"])(
+test.each(["", "d6", "1d0", "0d6", "21d6", "1d101", "1d6+", "1d6*2", "abc", "0", "1d2-2", "1d6-6", "101", "1d6+101"])(
   "rejects %j",
   (input) => {
     expect(parseDice(input)).toBeNull();
@@ -117,4 +117,13 @@ test("a number minus dice: 19-10d2", () => {
   expect(parseDice("10-10d2")).toBeNull();
   expect(parseDice("101-1d2")).toBeNull();
   expect(parseDice("19-10d2+1")).toBeNull();
+});
+
+test("one-sided dice: 1d1 always rolls 1", () => {
+  expect(parseDice("1d1")).toEqual({ count: 1, sides: 1, modifier: 0 });
+  expect(formatDice(parseDice("1D1")!)).toBe("1d1");
+  expect(diceRange(parseDice("3d1+2")!)).toEqual({ min: 5, max: 5 });
+  expect(roll(parseDice("1d1")!, () => 0.99)).toEqual({ rolls: [1], dropped: [], total: 1 });
+  expect(roll(parseDice("5-3d1")!, () => 0.5).total).toBe(2);
+  expect(parseDice("1d1-1")).toBeNull();
 });

@@ -119,7 +119,7 @@ export function cardSvg(c: CardInput, webDir?: string): string {
   c.rolls.forEach((v, i) => {
     const dx = rowX + (i % perRow) * (size + gap);
     const dy = diceY + Math.floor(i / perRow) * (size + gap);
-    dice.push(die(dx, dy, size, v, c.sides, accent, !c.subtract && !dropped.has(i) && c.rolls.length > 1 && v === best && v === c.sides, dropped.has(i)));
+    dice.push(die(dx, dy, size, v, c.sides, accent, !c.subtract && !dropped.has(i) && c.rolls.length > 1 && v === best && v === c.sides && c.sides > 1, dropped.has(i)));
   });
   if (c.rolls.length) x = rowX + perRow * (size + gap);
   // Keep highest/lowest: say what counted, under the dice.

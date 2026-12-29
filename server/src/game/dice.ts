@@ -1,7 +1,7 @@
 // Damage expressions for tasks: "NdS", "NdS+M", "NdS-M" or a flat "M", and
 // keep-highest / keep-lowest: "NdSkhK" rolls N dice and keeps the K highest
 // ("2d20kh1": advantage), "NdSklK" the K lowest ("2d20kl1": disadvantage);
-// "kh"/"kl" alone keep 1. N 1-20 dice, S 2-100 sides, M 0-100, K 1-N.
+// "kh"/"kl" alone keep 1. N 1-20 dice, S 1-100 sides, M 0-100, K 1-N.
 // A number minus dice, "M-NdS" ("19-10d2": 19 less ten d2s), also works.
 // Whitespace and case are ignored. A roll can come out to 0 (that drop did
 // nothing this time; below 0 counts as 0), but its best roll must be at least 1.
@@ -38,7 +38,7 @@ export function parseDice(input: string): Dice | null {
   const count = Number(m[1]);
   const sides = Number(m[2]);
   const mod = m[6] === undefined ? 0 : Number(m[6]) * (m[5] === "-" ? -1 : 1);
-  if (count < 1 || count > 20 || sides < 2 || sides > 100 || Math.abs(mod) > 100) return null;
+  if (count < 1 || count > 20 || sides < 1 || sides > 100 || Math.abs(mod) > 100) return null;
   let keep: Dice["keep"];
   if (m[3]) {
     const n = m[4] === undefined ? 1 : Number(m[4]);
