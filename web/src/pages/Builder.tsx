@@ -169,7 +169,7 @@ export function Builder() {
             onEditShape={() => {
               setEditingId(selected.id);
               setEditedShape(null);
-              setInfo("Drag the corners to reshape it, then save the shape.");
+              setInfo("Drag the corners (or the small midpoints, to add a corner) to reshape it; they snap to the corners and edges of neighbouring regions. Clicks don't select other regions until you save or cancel the shape.");
             }}
             onCancelShape={() => {
               setEditingId(null);

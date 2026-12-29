@@ -101,7 +101,8 @@ export function BoardMap(props: BoardMapProps) {
     labels.current.addTo(map);
     map.on("click", () => {
       const p = live.current;
-      if (!p.drawing && !p.linkMode) p.onSelect?.(null);
+      // While a shape is being edited, a click (or the end of a drag) never changes the selection.
+      if (!p.drawing && !p.linkMode && !p.editingId) p.onSelect?.(null);
     });
     mapRef.current = map;
     // Keep Leaflet's idea of its size in step with the page layout (toolbars
@@ -192,7 +193,9 @@ export function BoardMap(props: BoardMapProps) {
       );
       poly.on("click", () => {
         const p = live.current;
-        if (p.drawing) return;
+        // Drawing, or reshaping a region: dropping a dragged corner onto a
+        // neighbour fires a click on it; that mustn't select the neighbour.
+        if (p.drawing || p.editingId) return;
         if (p.linkMode) p.onLinkClick?.(t.id);
         else p.onSelect?.(t.id);
       });
@@ -276,7 +279,8 @@ export function BoardMap(props: BoardMapProps) {
       const latlngs = layer.getLatLngs()[0] as L.LatLng[];
       live.current.onEdited?.(latlngs.map((ll) => toPoint(mapRef.current!, ll)));
     };
-    layer.pm.enable({ allowSelfIntersection: false, snappable: true });
+    // Corners snap to nearby corners and edges of other regions, to line borders up.
+    layer.pm.enable({ allowSelfIntersection: false, snappable: true, snapDistance: 14 });
     layer.on("pm:edit", report);
     return () => {
       layer.off("pm:edit", report);

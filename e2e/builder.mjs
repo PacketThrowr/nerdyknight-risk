@@ -74,6 +74,33 @@ log("selected:", await page.locator(".builder-side .panel h3").first().innerText
 log("selected panel neighbours:", await page.locator(".chips li").allInnerTexts());
 await page.screenshot({ path: `${OUT}/builder.png` });
 
+// Reshape the selected region: drag its corner onto the neighbour's corner.
+// Letting go over the neighbour must not select it; the corner snaps to it.
+const selName = await page.locator(".builder-side .panel h3").first().innerText();
+const names = board.territories.map((t) => t.name);
+const other = board.territories.find((t) => t.name !== selName);
+const otherRect = await page.locator("path.leaflet-interactive").nth(names.indexOf(other.name)).evaluate((e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; });
+await page.click('button:has-text("Edit shape")');
+await page.waitForSelector('button:has-text("Save shape")');
+const corners = await page.locator(".marker-icon:not(.marker-icon-middle):not(.cursor-marker)").evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }));
+// The selected region's corner nearest the neighbour, and the neighbour's corner nearest that.
+const otherCorners = [[otherRect.l, otherRect.t], [otherRect.r, otherRect.t], [otherRect.r, otherRect.b], [otherRect.l, otherRect.b]];
+let best = null;
+for (const c of corners) for (const o of otherCorners) { const d = Math.hypot(c[0] - o[0], c[1] - o[1]); if (!best || d < best.d) best = { c, o, d }; }
+await page.mouse.move(...best.c, { steps: 4 });
+await page.mouse.down();
+await page.mouse.move(best.o[0] + 5, best.o[1] + 4, { steps: 15 }); // close: it should snap
+await page.mouse.up();
+await page.waitForTimeout(400);
+log("after the drag, still selected:", await page.locator(".builder-side .panel h3").first().innerText(), "| still editing:", await page.locator('button:has-text("Save shape")').count());
+await page.click('button:has-text("Save shape")');
+await page.waitForTimeout(600);
+board = await api("/api/board");
+const mine = board.territories.find((t) => t.name === selName).polygon;
+const theirs = board.territories.find((t) => t.name === other.name).polygon;
+log("corner snapped onto the neighbour's corner:", mine.some(([x, y]) => theirs.some(([a, b]) => a === x && b === y)));
+await page.screenshot({ path: `${OUT}/builder-reshaped.png` });
+
 // 3. Teams: create one with a god (no bot here, so the channel can't be made:
 // the team is still created and the page says why), put the player on it.
 await page.goto(BASE + "/#/manage-teams");
