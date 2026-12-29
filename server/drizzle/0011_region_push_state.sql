@@ -1,0 +1,1 @@
+ALTER TABLE "territories" ADD COLUMN "discord_dirty" boolean DEFAULT false NOT NULL;

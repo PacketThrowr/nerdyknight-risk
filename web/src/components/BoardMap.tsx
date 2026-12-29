@@ -181,10 +181,9 @@ export function BoardMap(props: BoardMapProps) {
       layerById.current.set(t.id, poly);
       const centre = toLatLng(map, centroid(t.polygon));
       centres.set(t.id, centre);
-      // Label: the owner's god symbol and the HP (clicks pass through to the territory).
+      // Label: the owner's god symbol and the HP as plain numbers (clicks pass through to the territory).
       const owner = t.ownerTeamId ? board.teams.find((x) => x.id === t.ownerTeamId) : undefined;
       const img = owner ? godImage(owner.god) : null;
-      const pct = Math.round((t.currentHp / Math.max(1, t.maxHp)) * 100);
       L.marker(centre, {
         interactive: false,
         keyboard: false,
@@ -195,7 +194,6 @@ export function BoardMap(props: BoardMapProps) {
             `<div class="terr-label-box" style="--team:${owner?.color ?? "#8a8f9c"}">` +
             (img ? `<img src="${img}" alt="">` : "") +
             `<span class="terr-hp">${t.currentHp}/${t.maxHp}</span>` +
-            `<span class="terr-hp-bar"><span style="width:${pct}%"></span></span>` +
             `</div>`,
         }),
       }).addTo(labels.current);

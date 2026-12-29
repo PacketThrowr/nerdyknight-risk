@@ -78,6 +78,13 @@
       "when": 1798564698024,
       "tag": "0010_team_push_state",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798565444958,
+      "tag": "0011_region_push_state",
+      "breakpoints": true
     }
   ]
 }

@@ -114,6 +114,8 @@ export const territories = pgTable(
     capturedAt: timestamp("captured_at", { withTimezone: true }),
     // The region's Discord channel, shared by all teams: /submit there claims an item against it.
     discordChannelId: text("discord_channel_id").unique(),
+    // Changed on the site since the last push to Discord (its channel's name, category...).
+    discordDirty: boolean("discord_dirty").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },

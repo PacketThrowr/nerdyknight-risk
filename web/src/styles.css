@@ -178,11 +178,17 @@ code { background: #222733; padding: 1px 5px; border-radius: 4px; }
 .god-cell { display: inline-flex; align-items: center; gap: 6px; }
 .color-field span { display: inline-flex; align-items: center; gap: 8px; }
 .terr-label { pointer-events: none; }
-.terr-label-box { position: absolute; transform: translate(-50%, -50%); display: grid; justify-items: center; gap: 2px; padding: 3px 6px 4px; border-radius: 8px; background: rgba(12, 14, 18, 0.78); border: 1px solid var(--team); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5); white-space: nowrap; }
+.terr-label-box { position: absolute; transform: translate(-50%, -50%); display: grid; justify-items: center; gap: 1px; white-space: nowrap; }
 .terr-label-box img { width: 26px; height: 26px; object-fit: contain; filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.6)); }
-.terr-hp { font-size: 11px; font-weight: 600; color: #f1f3f7; line-height: 1; }
-.terr-hp-bar { width: 34px; height: 4px; border-radius: 2px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
-.terr-hp-bar span { display: block; height: 100%; background: var(--team); }
+/* Just the numbers: an outline keeps them readable on any part of the map. */
+.terr-hp {
+  font-size: 14px;
+  font-weight: 800;
+  color: #fff;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  text-shadow: -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000, 1px 1px 0 #000, 0 0 4px rgba(0, 0, 0, 0.9);
+}
 
 /* Submissions (admin) */
 .page-wide { max-width: 1400px; }
@@ -254,3 +260,4 @@ code { background: #222733; padding: 1px 5px; border-radius: 4px; }
 .push-panel .panel-head { display: flex; justify-content: space-between; align-items: center; }
 .push-waiting { border-color: #f0c36d; }
 .push-list { margin: 6px 0 0; padding-left: 18px; }
+.ok-text { color: #4cd27a; }

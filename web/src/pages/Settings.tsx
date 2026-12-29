@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { PushPanel } from "../components/PushPanel";
 import { api, ApiError, fetchBoard, type BoardMap, type DiscordStatus, type GameSettings } from "../api";
 
 // Admins: start/pause the game and set the rules.
@@ -41,6 +42,7 @@ export function Settings() {
     <div className="page">
       <h1>Settings</h1>
       {error && <div className="notice">{error}</div>}
+      <PushPanel />
       {saved && <div className="notice notice-ok">{saved}</div>}
 
       <div className="panel">
@@ -123,45 +125,10 @@ export function Settings() {
           </label>
         </div>
         <p className="hint">
-          Team roles and channels are set up in Manage teams; region channels in the Map builder (each in its continent's category). Team chat and voice are seen
-          only by that team and staff; region channels only by team roles and staff. Changing the staff role updates them all.
+          Teams, map regions and continents go to Discord with Push to Discord: each team's role, chat and voice (seen by that team and staff), each region's channel
+          in its continent's category (seen by team roles and staff). Changing the staff role applies at once when you save.
         </p>
-        <div className="actions">
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={async () => {
-              setError(null);
-              setSaved(null);
-              try {
-                const r = await api.post<{ created: string[]; error: string | null }>("/api/admin/territories/channels");
-                if (r.error) setError(`Created ${r.created.length}, then stopped at ${r.error}`);
-                else setSaved(r.created.length ? `Created channels for ${r.created.join(", ")}.` : "Every region already has a channel.");
-              } catch (e) {
-                setError(e instanceof ApiError ? e.message : String(e));
-              }
-            }}
-          >
-            Create a channel for every map region
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={async () => {
-              setError(null);
-              setSaved(null);
-              try {
-                const r = await api.post<{ problems: string[] }>("/api/admin/discord/push");
-                if (r.problems.length) setError(`Pushed, with problems: ${r.problems.join("; ")}`);
-                else setSaved("Discord is in step: every team's role and channels, every region channel in its continent, and who sees what.");
-              } catch (e) {
-                setError(e instanceof ApiError ? e.message : String(e));
-              }
-            }}
-          >
-            Push to Discord
-          </button>
-        </div>
+
 
         <h3>Captures</h3>
         <label>

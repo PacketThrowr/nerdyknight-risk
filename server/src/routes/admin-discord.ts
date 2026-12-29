@@ -3,9 +3,9 @@ import type { Config } from "../config.js";
 import { COMMANDS } from "../discord/interactions.js";
 import { DiscordApiError, inviteUrl, type DiscordBot } from "../discord/rest.js";
 import type { DiscordLayout } from "../discord/layout.js";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull, or } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { teams } from "../db/schema.js";
+import { maps, teams, territories } from "../db/schema.js";
 import { getDiscordState } from "../game/settings.js";
 import { requireAdmin } from "./guards.js";
 
@@ -65,12 +65,25 @@ export async function adminDiscordRoutes(
     }
   });
 
-  // What the next push will do: teams new or changed since the last push,
-  // and whether region channel access needs updating (a team was deleted).
+  // What the next push will do: teams and map regions new or changed since
+  // the last push, and whether region access needs updating (a team was deleted).
   app.get("/api/admin/discord/pending", async () => {
     const rows = await db.select({ id: teams.id, name: teams.name, roleId: teams.discordRoleId }).from(teams).where(eq(teams.discordDirty, true)).orderBy(asc(teams.name));
+    const map = (await db.select().from(maps).where(eq(maps.isActive, true)))[0];
+    const regionRows = map
+      ? await db
+          .select({ id: territories.id, name: territories.name, channel: territories.discordChannelId })
+          .from(territories)
+          .where(and(eq(territories.mapId, map.id), or(isNull(territories.discordChannelId), eq(territories.discordDirty, true))))
+          .orderBy(asc(territories.name))
+      : [];
     const state = await getDiscordState(db);
-    return { teams: rows.map((t) => ({ id: t.id, name: t.name, isNew: !t.roleId })), regionsDirty: state.regionsDirty, lastPushAt: state.lastPushAt };
+    return {
+      teams: rows.map((t) => ({ id: t.id, name: t.name, isNew: !t.roleId })),
+      regions: regionRows.map((t) => ({ id: t.id, name: t.name, isNew: !t.channel })),
+      regionsDirty: state.regionsDirty,
+      lastPushAt: state.lastPushAt,
+    };
   });
 
   // Push everything to Discord at once: every team's role, chat and voice

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, type AdminTeam, type AdminUser, type DiscordPending, type DiscordStatus } from "../api";
+import { api, ApiError, type AdminTeam, type AdminUser, type DiscordStatus } from "../api";
 import { GODS, GodIcon, type God } from "../gods";
+import { PushPanel } from "../components/PushPanel";
 
 // Admins: teams (name, god, colour). Make and edit them all here, then
 // "Push to Discord" sets them all up there at once: each team's role, chat
@@ -16,15 +17,12 @@ export function Teams() {
   const [god, setGod] = useState<God>("guthix");
   const [color, setColor] = useState(GODS[0]!.color);
   const [busy, setBusy] = useState(false);
-  const [pending, setPending] = useState<DiscordPending | null>(null);
-  const [pushing, setPushing] = useState(false);
 
   const reload = useCallback(async () => {
     const [t, u, d] = await Promise.all([
       api.get<AdminTeam[]>("/api/admin/teams"),
       api.get<AdminUser[]>("/api/admin/users"),
       api.get<DiscordStatus>("/api/admin/discord").catch(() => null),
-      api.get<DiscordPending>("/api/admin/discord/pending").then(setPending, () => setPending(null)),
     ]);
     setTeams(t);
     setUsers(u);
@@ -58,25 +56,7 @@ export function Teams() {
       {error && <div className="notice">{error}</div>}
       {info && <div className="notice notice-ok">{info}</div>}
 
-      <PushPanel
-        pending={pending}
-        pushing={pushing}
-        onPush={async () => {
-          setPushing(true);
-          setError(null);
-          setInfo(null);
-          try {
-            const r = await api.post<{ problems: string[] }>("/api/admin/discord/push");
-            await reload();
-            if (r.problems.length) setError(`Pushed, with problems: ${r.problems.join("; ")}`);
-            else setInfo("Pushed to Discord: every team's role, chat and voice channel, and every region channel, with who sees what.");
-          } catch (e) {
-            setError(e instanceof ApiError ? e.message : String(e));
-          } finally {
-            setPushing(false);
-          }
-        }}
-      />
+      <PushPanel refreshKey={teams} onPushed={() => void reload()} />
 
       <form
         className="panel form"
@@ -294,32 +274,5 @@ function TeamName({ team, onRename }: { team: AdminTeam; onRename: (name: string
         Cancel
       </button>
     </form>
-  );
-}
-
-// What the next push will do, and the button.
-function PushPanel({ pending, pushing, onPush }: { pending: DiscordPending | null; pushing: boolean; onPush: () => void }) {
-  const fresh = pending?.teams.filter((t) => t.isNew) ?? [];
-  const changed = pending?.teams.filter((t) => !t.isNew) ?? [];
-  const nothing = !!pending && !pending.teams.length && !pending.regionsDirty;
-  return (
-    <div className={`panel push-panel${nothing ? "" : " push-waiting"}`}>
-      <div className="panel-head">
-        <h3>Discord</h3>
-        <button className="btn btn-primary" onClick={onPush} disabled={pushing}>
-          {pushing ? "Pushing…" : "Push to Discord"}
-        </button>
-      </div>
-      {!pending ? null : nothing ? (
-        <p className="muted small">Everything is in Discord{pending.lastPushAt ? ` (last push ${new Date(pending.lastPushAt).toLocaleString()})` : ""}. Pushing again repairs anything changed by hand in Discord.</p>
-      ) : (
-        <ul className="small push-list">
-          {fresh.length > 0 && <li>New: {fresh.map((t) => t.name).join(", ")} (a role, chat and voice channel each)</li>}
-          {changed.length > 0 && <li>Changed: {changed.map((t) => t.name).join(", ")} (renamed or recoloured in Discord)</li>}
-          {pending.regionsDirty && <li>A deleted team's role loses the region channels</li>}
-          <li>Every region channel is opened to the current team roles</li>
-        </ul>
-      )}
-    </div>
   );
 }

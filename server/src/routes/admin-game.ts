@@ -107,11 +107,11 @@ export async function adminGameRoutes(
     const next = { ...parsed.data, running: current.running };
     await putSettings(db, next);
     publish(bus, []);
-    // A new staff role: every team and region channel is opened to it instead.
+    // A new staff role, at once: every team and region channel lets it in instead.
     let discordError: string | null = null;
     if (next.discord.staffRoleId !== current.discord.staffRoleId) {
       layout.forgetStaffRole();
-      discordError = (await layout.syncAll()).join("; ") || null;
+      discordError = await layout.staffAccess();
     }
     return { ...next, discordError };
   });

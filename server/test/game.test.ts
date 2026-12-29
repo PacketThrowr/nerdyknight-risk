@@ -635,19 +635,23 @@ test("anything deleted in Discord is made again at the next push: the teams cate
   expect(chan(ctx, after.discordChannelId).parent_id).toBe(parent);
 });
 
-test("region channels: in their continent's category, seen only by team roles and staff", async () => {
+test("region channels: made at the push, in their continent's category, seen only by team roles and staff", async () => {
   ctx = await setupWithUsers();
   const inj = (method: string, url: string, payload?: unknown) => ctx!.app.inject({ method: method as "POST", url, payload: payload as object, cookies: ctx!.admin });
   const up = multipart(await png(1000, 600), { name: "W" }, "w.png");
   await ctx.app.inject({ method: "POST", url: "/api/admin/maps", cookies: ctx.admin, ...up });
   await ctx.jobs.idle();
   const redMade = (await inj("POST", "/api/admin/teams", { name: "Red", god: "zamorak" })).json();
-  await push(ctx);
-  const red = await teamById(ctx, redMade.id);
   const misthalin = (await inj("POST", "/api/admin/regions", { name: "Misthalin" })).json();
   const lumb = (await inj("POST", "/api/admin/territories", { name: "Lumbridge", polygon: sq(10), regionId: misthalin.id })).json();
   const fortis = (await inj("POST", "/api/admin/territories", { name: "Fortis Colosseum", polygon: sq(200) })).json();
-  expect((await inj("POST", "/api/admin/territories/channels")).json()).toEqual({ created: ["Fortis Colosseum", "Lumbridge"], error: null });
+  expect((await pending(ctx)).regions).toEqual([
+    { id: fortis.id, name: "Fortis Colosseum", isNew: true },
+    { id: lumb.id, name: "Lumbridge", isNew: true },
+  ]);
+  expect(await push(ctx)).toEqual({ problems: [] });
+  expect((await pending(ctx)).regions).toEqual([]);
+  const red = await teamById(ctx, redMade.id);
   const chOf = async (id: string) => {
     const b = await board(ctx!);
     return chan(ctx!, b.territories.find((t: { id: string }) => t.id === id).discordChannelId);
@@ -656,7 +660,8 @@ test("region channels: in their continent's category, seen only by team roles an
   expect(lumbCh).toMatchObject({ name: "lumbridge", type: 0 });
   expect(lumbCh.topic).toMatch(/Lumbridge's items\? Use \/submit here/);
   // The continent is the category; no continent: the default one.
-  expect(chan(ctx, lumbCh.parent_id!)).toMatchObject({ name: "Misthalin", type: 4 });
+  const misthalinCat = lumbCh.parent_id!;
+  expect(chan(ctx, misthalinCat)).toMatchObject({ name: "Misthalin", type: 4 });
   expect(chan(ctx, (await chOf(fortis.id)).parent_id!).name).toBe("NerdyKnights Risk — Regions");
   // Every team role and staff see it; nobody else, not even to read.
   expect(access(ctx, lumbCh.id)).toEqual({ [GUILD]: "hidden", [red.discordRoleId]: "sees", [STAFF_ROLE]: "sees", [APP_ID]: "sees" });
@@ -674,36 +679,49 @@ test("region channels: in their continent's category, seen only by team roles an
   expect(await push(ctx)).toEqual({ problems: [] });
   expect(access(ctx, lumbCh.id)[red.discordRoleId]).toBeUndefined();
   expect((await pending(ctx)).regionsDirty).toBe(false);
-  expect(access(ctx, (await chOf(fortis.id)).id)[blue.discordRoleId]).toBe("sees");
 
-  // Renaming the continent renames the category; moving a region moves its channel.
-  const misthalinCat = lumbCh.parent_id!;
-  expect((await inj("PATCH", `/api/admin/regions/${misthalin.id}`, { name: "Misthalin & Co" })).json().discordError).toBeNull();
+  // Renaming a continent, moving a region, renaming a region: on the site now, in Discord at the push.
+  await inj("PATCH", `/api/admin/regions/${misthalin.id}`, { name: "Misthalin & Co" });
+  expect((await pending(ctx)).regions).toEqual([{ id: lumb.id, name: "Lumbridge", isNew: false }]); // its regions show as waiting
+  await inj("PATCH", `/api/admin/territories/${fortis.id}`, { regionId: misthalin.id });
+  await inj("PATCH", `/api/admin/territories/${lumb.id}`, { name: "Lumbridge Swamp" });
+  await inj("PATCH", `/api/admin/territories/${lumb.id}`, { baseHp: 12 }); // not a Discord change
+  expect(chan(ctx, misthalinCat).name).toBe("Misthalin");
+  expect((await chOf(lumb.id)).name).toBe("lumbridge");
+  expect((await pending(ctx)).regions).toEqual([
+    { id: fortis.id, name: "Fortis Colosseum", isNew: false },
+    { id: lumb.id, name: "Lumbridge Swamp", isNew: false },
+  ]);
+  expect(await push(ctx)).toEqual({ problems: [] });
   expect(chan(ctx, misthalinCat).name).toBe("Misthalin & Co");
-  expect((await inj("PATCH", `/api/admin/territories/${fortis.id}`, { regionId: misthalin.id })).json().discordError).toBeNull();
   expect((await chOf(fortis.id)).parent_id).toBe(misthalinCat);
-  // Deleting the continent moves its regions' channels back to the default category.
-  await inj("DELETE", `/api/admin/regions/${misthalin.id}`);
-  expect(chan(ctx, (await chOf(lumb.id)).parent_id!).name).toBe("NerdyKnights Risk — Regions");
-
-  // Renamed with the region.
-  expect((await inj("PATCH", `/api/admin/territories/${lumb.id}`, { name: "Lumbridge Swamp" })).json().discordError).toBeNull();
   expect((await chOf(lumb.id)).name).toBe("lumbridge-swamp");
+  // Deleting the continent: its regions' channels go back to the default category at the push.
+  await inj("DELETE", `/api/admin/regions/${misthalin.id}`);
+  expect((await pending(ctx)).regions.map((r: { name: string }) => r.name)).toEqual(["Fortis Colosseum", "Lumbridge Swamp"]);
+  await push(ctx);
+  expect(chan(ctx, (await chOf(lumb.id)).parent_id!).name).toBe("NerdyKnights Risk — Regions");
+  // Pushing with nothing waiting makes no new channels.
+  const count = ctx.discord.channels.length;
+  expect(await push(ctx)).toEqual({ problems: [] });
+  expect(ctx.discord.channels.length).toBe(count);
   expect((await board(ctx)).discordGuildId).toBe("111111111111111111");
-  expect((await inj("POST", "/api/admin/territories/channels")).json()).toEqual({ created: [], error: null });
+
   // One region per channel, and never a team's channel.
   expect((await inj("PATCH", `/api/admin/territories/${lumb.id}`, { discordChannelId: (await chOf(fortis.id)).id })).statusCode).toBe(409);
   expect((await inj("PATCH", `/api/admin/territories/${lumb.id}`, { discordChannelId: blue.discordChannelId })).statusCode).toBe(409);
   expect((await inj("PATCH", `/api/admin/territories/${lumb.id}`, { discordChannelId: blue.discordVoiceChannelId })).statusCode).toBe(409);
-  expect((await inj("POST", `/api/admin/territories/${lumb.id}/channel`)).statusCode).toBe(200);
-  expect((await ctx.app.inject({ method: "POST", url: "/api/admin/territories/channels", cookies: ctx.nonAdmin })).statusCode).toBe(403);
 });
 
 test("a new staff role replaces the old one on every team and region channel", async () => {
   ctx = await setupWithUsers();
   const w = await world(ctx);
   const NEW_STAFF = "800000000000000055";
+  // A team rename waiting for the push stays waiting: the staff role applies on its own, at once.
+  await w.inj("PATCH", `/api/admin/teams/${w.red.id}`, { name: "Red Horde" });
   await setDiscord(w, { staffRoleId: NEW_STAFF });
+  expect(ctx.discord.roles.find((r) => r.id === w.red.discordRoleId)!.name).toBe("Red");
+  expect((await ctx.app.inject({ url: "/api/admin/discord/pending", cookies: ctx.admin })).json().teams.map((t: { name: string }) => t.name)).toEqual(["Red Horde"]);
   const teamCh = (await w.inj("GET", "/api/admin/teams")).json().find((t: { id: string }) => t.id === w.red.id);
   const regionCh = (await terr(ctx, w.T.A!.id)).discordChannelId;
   expect(regionCh).toBe(CH.A);

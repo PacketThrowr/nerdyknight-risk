@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { and, asc, eq, isNull, ne, or } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, ne, or, type SQL } from "drizzle-orm";
 import { createWriteStream } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -173,10 +173,12 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
     const body = parse(regionBody.partial(), req.body, reply);
     if (!body) return;
     if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
+    const [before] = await db.select().from(regions).where(eq(regions.id, req.params.id));
     const [row] = await db.update(regions).set(body).where(eq(regions.id, req.params.id)).returning();
     if (!row) return bad(reply, "not_found", 404);
-    // A continent's name is its Discord category's name.
-    return { ...row, discordError: body.name ? await layout.renameContinent(row.id) : null };
+    // A continent's name is its Discord category's name: renamed at the next push.
+    if (row.name !== before?.name) await markRegions(eq(territories.regionId, row.id));
+    return row;
   });
 
   app.delete<{ Params: { id: string } }>("/api/admin/regions/:id", async (req, reply) => {
@@ -184,10 +186,9 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
     const members = await db.select({ id: territories.id }).from(territories).where(eq(territories.regionId, req.params.id));
     const [row] = await db.delete(regions).where(eq(regions.id, req.params.id)).returning();
     if (!row) return bad(reply, "not_found", 404);
-    // Its regions' channels move to the default regions category (its own category stays, empty).
-    const problems = [];
-    for (const t of members) problems.push(await layout.setUpRegion(t.id));
-    return { ok: true, discordError: problems.filter(Boolean).join("; ") || null };
+    // At the next push its regions' channels move to the default regions category (its own category stays, empty).
+    if (members.length) await markRegions(inArray(territories.id, members.map((m) => m.id)));
+    return { ok: true };
   });
 
   // ----------------------------------------------------------- territories
@@ -246,12 +247,16 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
     if (body.baseHp !== undefined && !current.ownerTeamId) set.currentHp = body.baseHp;
     if (body.discordChannelId && (await channelTaken(body.discordChannelId, current.id))) return bad(reply, channelTakenMsg, 409);
     const [row] = await db.update(territories).set(set).where(eq(territories.id, current.id)).returning();
-    // Keep the region's channel in step: its name, its continent's category, who sees it.
-    let discordError: string | null = null;
+    // Its channel follows at the next push: its name, its continent's category, who sees it.
     if (row!.discordChannelId && (row!.name !== current.name || row!.regionId !== current.regionId || row!.discordChannelId !== current.discordChannelId))
-      discordError = await layout.setUpRegion(row!.id);
-    return { ...(await db.select().from(territories).where(eq(territories.id, current.id)))[0], discordError };
+      await markRegions(eq(territories.id, row!.id));
+    return (await db.select().from(territories).where(eq(territories.id, current.id)))[0];
   });
+
+  // Regions whose Discord channel the next push must update.
+  async function markRegions(where: SQL) {
+    await db.update(territories).set({ discordDirty: true }).where(and(where, isNotNull(territories.discordChannelId)));
+  }
 
   // A channel is one region's, or one team's: never both, never two.
   const channelTakenMsg = "That channel is already used by another region or a team.";
@@ -261,30 +266,6 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
     const [team] = await db.select({ id: teams.id }).from(teams).where(or(eq(teams.discordChannelId, channelId), eq(teams.discordVoiceChannelId, channelId)));
     return !!team;
   }
-
-  // (Re)create a region's Discord channel.
-  app.post<{ Params: { id: string } }>("/api/admin/territories/:id/channel", async (req, reply) => {
-    if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
-    const [t] = await db.select().from(territories).where(eq(territories.id, req.params.id));
-    if (!t) return bad(reply, "not_found", 404);
-    const problem = await layout.setUpRegion(t.id, { create: true });
-    if (problem) return bad(reply, problem, 502);
-    return (await db.select().from(territories).where(eq(territories.id, t.id)))[0];
-  });
-
-  // A channel for every region on the active map that has none.
-  app.post("/api/admin/territories/channels", async (_req, reply) => {
-    const map = await requireActiveMap(reply);
-    if (!map) return;
-    const rows = await db.select().from(territories).where(and(eq(territories.mapId, map.id), isNull(territories.discordChannelId))).orderBy(asc(territories.name));
-    const created: string[] = [];
-    for (const t of rows) {
-      const problem = await layout.setUpRegion(t.id, { create: true });
-      if (problem) return { created, error: problem };
-      created.push(t.name);
-    }
-    return { created, error: null };
-  });
 
   app.delete<{ Params: { id: string } }>("/api/admin/territories/:id", async (req, reply) => {
     if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);

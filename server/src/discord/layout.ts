@@ -273,7 +273,7 @@ export class DiscordLayout {
       topic: regionTopic(t.name, this.config.PUBLIC_URL),
       permission_overwrites: await this.regionOverwrites(),
     });
-    if (id !== t.discordChannelId) await this.db.update(territories).set({ discordChannelId: id, updatedAt: new Date() }).where(eq(territories.id, t.id));
+    await this.db.update(territories).set({ discordChannelId: id, discordDirty: false, updatedAt: new Date() }).where(eq(territories.id, t.id));
     return id;
   }
 
@@ -305,30 +305,44 @@ export class DiscordLayout {
       .then((rows) => rows.map((r) => r.t));
   }
 
-  // Rename a continent's category (if it has one yet).
-  async renameContinent(regionId: string): Promise<string | null> {
-    const [r] = await this.db.select().from(regions).where(eq(regions.id, regionId));
-    if (!r?.discordCategoryId) return null;
-    try {
-      await this.bot.editChannel(r.discordCategoryId, { name: r.name.slice(0, 100) });
-      return null;
-    } catch (err) {
-      return isMissing(err) ? null : `${r.name}: ${discordErrorMessage(err)}`;
+  // A new staff role, straight away: the existing team and region channels
+  // let it in (and the old one out). Nothing else waiting is pushed.
+  async staffAccess(): Promise<string | null> {
+    const problems: string[] = [];
+    for (const team of await this.db.select().from(teams)) {
+      const roles = team.discordRoleId ? [team.discordRoleId] : [];
+      for (const [id, allow, bot] of [
+        [team.discordChannelId, TEAM_CHAT, BOT_TEXT],
+        [team.discordVoiceChannelId, TALK, BOT_VOICE],
+      ] as const) {
+        if (!id) continue;
+        try {
+          await this.bot.editChannel(id, { permission_overwrites: await this.overwrites(roles, allow, bot) });
+        } catch (err) {
+          if (!isMissing(err)) problems.push(`${team.name}: ${discordErrorMessage(err)}`);
+        }
+      }
     }
+    const regions = await this.regionPermissions();
+    if (regions) problems.push(regions);
+    return problems.length ? [...new Set(problems)].join("; ") : null;
   }
 
   // --------------------------------------------------------------- all
 
   // Push everything to Discord in one go: every team's role and channels,
-  // every region channel (category, name, who sees it). Returns the problems.
+  // every region's channel (made if it has none; its continent's category,
+  // name, who sees it). Returns the problems.
   async syncAll(): Promise<string[]> {
     const problems: string[] = [];
     for (const t of await this.db.select().from(teams).orderBy(teams.name)) {
       const p = await this.setUpTeam(t.id, { regions: false });
       if (p) problems.push(`${t.name}: ${p}`);
     }
-    for (const t of await this.activeRegions()) {
-      const p = await this.setUpRegion(t.id);
+    const map = (await this.db.select().from(maps).where(eq(maps.isActive, true)))[0];
+    const regionRows = map ? await this.db.select().from(territories).where(eq(territories.mapId, map.id)).orderBy(territories.name) : [];
+    for (const t of regionRows) {
+      const p = await this.setUpRegion(t.id, { create: !t.discordChannelId });
       if (p) problems.push(p);
     }
     const state = await getDiscordState(this.db);

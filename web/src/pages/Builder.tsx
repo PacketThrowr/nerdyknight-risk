@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, fetchBoard, type Board, type DiscordStatus, type MapRecord, type Point, type Territory } from "../api";
 import { BoardMap } from "../components/BoardMap";
+import { PushPanel } from "../components/PushPanel";
 
 type Tool = "select" | "draw" | "link";
 
@@ -198,6 +199,7 @@ export function Builder() {
         )}
 
         <RegionsPanel board={board} act={act} />
+        <PushPanel refreshKey={board} />
         <MapsPanel maps={maps} act={act} />
         <Summary board={board} />
       </aside>
@@ -357,7 +359,7 @@ function RegionChannel({ territory: t, act }: { territory: Territory; act: (fn: 
       <div className="inline-form">
         <select
           value={t.discordChannelId ?? ""}
-          onChange={(e) => act(() => api.patch(`/api/admin/territories/${t.id}`, { discordChannelId: e.target.value || null }), "Channel saved")}
+          onChange={(e) => act(() => api.patch(`/api/admin/territories/${t.id}`, { discordChannelId: e.target.value || null }), "Channel saved; push to Discord to set it up")}
           aria-label="Region channel"
           className="grow"
         >
@@ -370,11 +372,10 @@ function RegionChannel({ territory: t, act }: { territory: Territory; act: (fn: 
             </option>
           ))}
         </select>
-        <button type="button" className="btn btn-ghost" onClick={() => act(() => api.post(`/api/admin/territories/${t.id}/channel`), "Channel created")}>
-          {t.discordChannelId ? "Recreate" : "Create"}
-        </button>
       </div>
-      <p className="hint">Every team claims {t.name}'s items here with /submit.</p>
+      <p className="hint">
+        Every team claims {t.name}'s items here with /submit. {t.discordChannelId ? "" : "With none picked, the next push to Discord makes one, "}in its continent's category.
+      </p>
     </>
   );
 }
@@ -401,7 +402,7 @@ function RegionsPanel({ board, act }: { board: Board; act: (fn: () => Promise<un
               defaultValue={r.name}
               key={r.name}
               maxLength={80}
-              onBlur={(e) => e.target.value.trim() && e.target.value !== r.name && act(() => api.patch(`/api/admin/regions/${r.id}`, { name: e.target.value }), "Continent renamed (its Discord category too).")}
+              onBlur={(e) => e.target.value.trim() && e.target.value !== r.name && act(() => api.patch(`/api/admin/regions/${r.id}`, { name: e.target.value }), "Continent renamed; push to Discord to rename its category.")}
               aria-label={`${r.name} name`}
             />
             <span className="muted">{board.territories.filter((t) => t.regionId === r.id).length}</span>

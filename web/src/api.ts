@@ -148,6 +148,7 @@ export interface AdminTeam {
 
 export interface DiscordPending {
   teams: { id: string; name: string; isNew: boolean }[];
+  regions: { id: string; name: string; isNew: boolean }[];
   regionsDirty: boolean;
   lastPushAt: string | null;
 }

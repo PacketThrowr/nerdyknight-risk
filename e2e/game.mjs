@@ -134,8 +134,9 @@ await waitPending(1);
 await api(`/api/admin/submissions/${(await api("/api/admin/submissions")).submissions[0].id}/approve`, { method: "POST", body: "{}" });
 
 // Both open public pages updated by themselves.
-await watcher.waitForFunction(() => document.querySelectorAll(".feed li").length >= 3, null, { timeout: 8000 });
-log("live feed:", (await watcher.locator(".feed li").allInnerTexts()).slice(0, 4).map((s) => s.replace(/\s+/g, " ")));
+// No side panel until something is clicked; the map updated by itself.
+log("side panel before a click:", await watcher.locator("aside.side").count());
+await watcher.waitForFunction(() => [...document.querySelectorAll(".terr-hp")].some((e) => !e.textContent.startsWith("10/")), null, { timeout: 8000 });
 await watcher.waitForSelector(".terr-label-box img");
 log("map labels:", (await watcher.locator(".terr-label-box").allInnerTexts()).map((s) => s.replace(/\s+/g, " ")), "| god symbols on map:", await watcher.locator(".terr-label-box img").count());
 log("score overlay:", (await watcher.locator(".score-row").allInnerTexts()).map((s) => s.replace(/\s+/g, " ")));

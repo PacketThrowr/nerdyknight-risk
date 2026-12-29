@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, fetchBoard, type Board, type GameEvent, type PublicTask, type Team, type Territory } from "../api";
+import { api, fetchBoard, type Board, type PublicTask, type Team, type Territory } from "../api";
 import { BoardMap } from "../components/BoardMap";
-import { describeEvent, timeAgo, useLive } from "../live";
+import { useLive } from "../live";
 import { GodIcon, godName } from "../gods";
 import { attackersOf, attackTasks, groupTasks, healTasks, landless, ownedBy, targetsOf } from "../rules";
 
@@ -13,7 +13,6 @@ type Selection = { kind: "territory"; id: string; fromTeam?: string } | { kind: 
 export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
   const [board, setBoard] = useState<Board | null>(null);
   const [tasks, setTasks] = useState<PublicTask[]>([]);
-  const [feed, setFeed] = useState<GameEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [sel, setSel] = useState<Selection>(null);
 
@@ -23,18 +22,10 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
   }, []);
   useEffect(() => {
     refresh();
-    api.get<GameEvent[]>("/api/events?limit=40").then(setFeed, () => {});
   }, [refresh]);
   useLive({
     onBoard: refresh,
-    onEvent: (e) => setFeed((f) => (f.some((x) => x.id === e.id) ? f : [e, ...f].slice(0, 60))),
   });
-  // Keep "5m ago" fresh.
-  const [, setNow] = useState(0);
-  useEffect(() => {
-    const t = setInterval(() => setNow((n) => n + 1), 30_000);
-    return () => clearInterval(t);
-  }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setSel(null);
     window.addEventListener("keydown", onKey);
@@ -55,7 +46,6 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
   if (!board) return <div className="page-msg">{error ?? "Loading…"}</div>;
   const ready = board.map?.status === "ready";
   const ranked = [...board.teams].sort((a, b) => b.points - a.points || b.held - a.held);
-  const teamColor = (id: string | null) => board.teams.find((t) => t.id === id)?.color;
   const selTerritory = sel?.kind === "territory" ? board.territories.find((t) => t.id === sel.id) : undefined;
   const selTeam = sel?.kind === "team" ? board.teams.find((t) => t.id === sel.id) : undefined;
   const pickTerritory = (id: string | null) =>
@@ -103,39 +93,24 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
         )}
         {board.map?.credit && <div className="map-credit">{board.map.credit}</div>}
       </div>
-      <aside className="side">
-        {selTerritory ? (
-          <TerritoryPanel
-            board={board}
-            t={selTerritory}
-            tasks={tasks}
-            onClose={() => setSel(null)}
-            onBack={sel?.kind === "territory" && sel.fromTeam ? () => setSel({ kind: "team", id: sel.fromTeam! }) : undefined}
-            onTeam={(id) => setSel({ kind: "team", id })}
-            onTerritory={pickTerritory}
-          />
-        ) : selTeam ? (
-          <TeamPanel board={board} team={selTeam} tasks={tasks} onClose={() => setSel(null)} onTerritory={pickTerritory} />
-        ) : (
-          <div className="panel feed-panel">
-            <h3>Happening</h3>
-            <p className="muted small">Click a territory to see who can attack it and which tasks count, or a team's score to see its land.</p>
-            {feed.length === 0 ? (
-              <p className="muted">Nothing yet.</p>
-            ) : (
-              <ul className="feed">
-                {feed.map((e) => (
-                  <li key={e.id} className={`feed-${e.type}`}>
-                    <span className="feed-dot" style={{ background: teamColor(e.teamId) ?? "var(--border)" }} />
-                    <span className="grow">{describeEvent(e)}</span>
-                    <span className="muted feed-time">{timeAgo(e.createdAt)}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-      </aside>
+      {/* The side panel only shows for something clicked: a region, or a team's score. */}
+      {(selTerritory || selTeam) && (
+        <aside className="side">
+          {selTerritory ? (
+            <TerritoryPanel
+              board={board}
+              t={selTerritory}
+              tasks={tasks}
+              onClose={() => setSel(null)}
+              onBack={sel?.kind === "territory" && sel.fromTeam ? () => setSel({ kind: "team", id: sel.fromTeam! }) : undefined}
+              onTeam={(id) => setSel({ kind: "team", id })}
+              onTerritory={pickTerritory}
+            />
+          ) : (
+            <TeamPanel board={board} team={selTeam!} tasks={tasks} onClose={() => setSel(null)} onTerritory={pickTerritory} />
+          )}
+        </aside>
+      )}
     </div>
   );
 }
