@@ -159,11 +159,39 @@ const wcentres = await watcher.locator("path.leaflet-interactive").evaluateAll((
   els.map((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }),
 );
 await watcher.click('.detail button[aria-label="Close"]');
-await watcher.mouse.click(...wcentres[wb.territories.findIndex((t) => t.id === lumbridge.id)]);
+const lumbIndex = wb.territories.findIndex((t) => t.id === lumbridge.id);
+const widthOf = () => watcher.locator("path.leaflet-interactive").nth(lumbIndex).evaluate((e) => e.getBoundingClientRect().width);
+const before = await widthOf();
+await watcher.mouse.click(...wcentres[lumbIndex]);
 await watcher.waitForSelector(".detail h4:has-text('Can be attacked by')");
+await watcher.waitForTimeout(1200);
+log(`zoomed to the region: ${Math.round(before)}px -> ${Math.round(await widthOf())}px wide`);
 log("territory panel:", (await watcher.locator(".detail").innerText()).replace(/\s+/g, " ").slice(0, 300));
 log("attack lines on map:", await watcher.locator("path.attack-line").count());
 await watcher.screenshot({ path: `${OUT}/public-territory.png` });
+
+// The map's cog: region shading.
+const fillOf = () => watcher.locator("path.leaflet-interactive").nth(lumbIndex).getAttribute("fill-opacity");
+const shadeBefore = await fillOf();
+await watcher.click('button[aria-label="Map settings"]');
+await watcher.locator('input[aria-label="Region shading"]').fill("0.8");
+await watcher.waitForTimeout(200);
+log(`shading: ${shadeBefore} -> ${await fillOf()} | label:`, await watcher.locator(".map-settings-pop label").innerText());
+await watcher.screenshot({ path: `${OUT}/public-cog.png` });
+await watcher.reload();
+await watcher.waitForSelector("path.leaflet-interactive");
+log("shading remembered after reload:", await fillOf());
+
+// Settings: deal the starting regions out at random (paused first).
+await admin.goto(BASE + "/#/settings");
+await admin.click('button:has-text("Pause the game")');
+await admin.waitForSelector('button:has-text("Start the game")');
+await admin.fill('input[type=number][max="50"]', "1");
+admin.once("dialog", (d) => d.accept());
+await admin.click('button:has-text("Randomize starting regions")');
+await admin.waitForSelector("text=Regions dealt out");
+log("dealt:", (await admin.locator(".push-list li").allInnerTexts()).filter((x) => x.includes("touching")));
+await admin.screenshot({ path: `${OUT}/settings-deal.png` });
 
 // Public Tasks page.
 const tasksPage = await page(null);

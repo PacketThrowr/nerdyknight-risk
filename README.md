@@ -63,12 +63,12 @@ Nothing needs installing locally except Docker:
 
 ### Running the game (admins)
 
-1. **Starting land:** in the Map builder, select each team's starting territory and set "Held by". A team can only attack territories linked to land it holds.
+1. **Starting land:** in Settings, set **touching regions per team** and press **Randomize starting regions** (while paused): every region on the map is dealt out to the teams as evenly as possible, each team getting at least that many regions that touch each other, the rest anywhere, all at base HP. Deal again until you like it. Or set owners one by one in the Map builder ("Held by").
 2. **Settings:** set HP regeneration, points and the HP after a capture; add the map credit.
 3. **Start the game** in Settings. While paused, `/submit` is refused and nothing regenerates or earns holding points; resuming doesn't pay out the paused time.
 4. **Players** use `/submit` in a region's channel. The form lists the items their team can use there (to attack, or to heal if they hold it); it isn't offered if the region isn't next to their land. They pick the item, attach a screenshot and send it; the bot opens a thread on the region channel with the claim, the screenshot and the buttons (pinging the staff role if one is set).
 5. **Staff** press **Approve & roll** (the dice are rolled, the roll card is posted in the thread, the buttons go, the thread is marked ✅) or **Deny** (they're asked why; the player is told in the thread; marked ❌). Only the staff role can press them. The same can be done on the site's **Submissions** page, which also lists every claim with the Discord user, team, region, item, dice and HP, and can **Undo** an approved roll: the damage or healing is reversed, a capture goes back to the previous owner, and the points are taken back (if the region has changed hands since, its owner and HP are left alone and the row says so).
-7. The public site updates live. On the map, click a team's score to highlight its land and list its regions (with heal items) and what it can attack (with the items that count); click a region to see who can attack it, from where, which items damage or heal it, and a link to its Discord channel.
+7. The public site updates live. The ⚙ on the map sets how strongly regions are shaded (remembered per browser); clicking a region zooms to it. On the map, click a team's score to highlight its land and list its regions (with heal items) and what it can attack (with the items that count); click a region to see who can attack it, from where, which items damage or heal it, and a link to its Discord channel.
 
 ### Rules in detail
 

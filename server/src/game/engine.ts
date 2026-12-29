@@ -2,6 +2,7 @@ import { and, eq, isNotNull, lt, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { events, maps, points, submissions, taskGroups, tasks, teams, territories, territoryLinks, users, type SubmissionResult } from "../db/schema.js";
 import { formatDice, parseDice, roll } from "./dice.js";
+import { dealRegions, DealError, largestGroup } from "./deal.js";
 import { getClock, getSettings, putClock, putSettings, type GameSettings } from "./settings.js";
 import type { LiveBus } from "./bus.js";
 
@@ -377,4 +378,38 @@ export async function adminSetTerritory(
   });
   publish(opts.bus, written.written);
   return written.row!;
+}
+
+// ------------------------------------------------------- starting regions
+
+// Deal every region on the active map out to the teams (Settings, before
+// the game starts): even counts, each team with at least the configured
+// number of touching regions. Every region starts at its base HP.
+export async function randomizeStart(db: Db, opts: { actorUserId: string; rng?: () => number; bus?: LiveBus }) {
+  const settings = await getSettings(db);
+  if (settings.running) throw new GameError("Pause the game first: dealing regions replaces who holds what.");
+  const [map] = await db.select().from(maps).where(eq(maps.isActive, true));
+  if (!map) throw new GameError("Upload a map first.");
+  const regionRows = await db.select().from(territories).where(eq(territories.mapId, map.id));
+  const ids = regionRows.map((t) => t.id);
+  const links = (await db.select().from(territoryLinks)).filter((l) => ids.includes(l.aId)).map((l) => [l.aId, l.bId] as [string, string]);
+  const teamRows = await db.select().from(teams).orderBy(teams.name);
+  let dealt: Map<string, string[]>;
+  try {
+    dealt = dealRegions({ regionIds: ids, links, teamIds: teamRows.map((t) => t.id), minConnected: settings.setup.minConnected, rng: opts.rng });
+  } catch (err) {
+    if (err instanceof DealError) throw new GameError(err.message, 400);
+    throw err;
+  }
+  const written = await db.transaction(async (tx) => {
+    const now = new Date();
+    for (const [teamId, list] of dealt)
+      for (const id of list) {
+        const t = regionRows.find((r) => r.id === id)!;
+        await tx.update(territories).set({ ownerTeamId: teamId, currentHp: t.baseHp, capturedAt: now, updatedAt: now }).where(eq(territories.id, id));
+      }
+    return addEvents(tx, [{ type: "dealt", actorUserId: opts.actorUserId, data: { teams: teamRows.length, regions: ids.length, minConnected: settings.setup.minConnected } }]);
+  });
+  publish(opts.bus, written);
+  return teamRows.map((t) => ({ team: t.name, regions: dealt.get(t.id)!.length, touching: largestGroup(dealt.get(t.id)!, links) }));
 }

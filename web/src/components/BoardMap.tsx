@@ -17,6 +17,10 @@ export interface BoardMapProps {
   // Territories that threaten the selection (or the highlighted team): red
   // outline, and a line to the selected territory when there is one.
   threatIds?: string[];
+  // How strongly regions are shaded (owned regions in the team's colour); unowned ones lighter.
+  fillOpacity?: number;
+  // Zoom to the selected region when it changes (the public map).
+  zoomToSelected?: boolean;
   // Link mode: clicks pick territories to link instead of selecting them.
   linkFrom?: string | null;
   linkMode?: boolean;
@@ -30,6 +34,7 @@ export interface BoardMapProps {
 }
 
 const NEUTRAL = "#8a8f9c";
+export const DEFAULT_FILL_OPACITY = 0.42;
 
 export function centroid(poly: Point[]): Point {
   let a = 0, cx = 0, cy = 0;
@@ -147,6 +152,7 @@ export function BoardMap(props: BoardMapProps) {
 
     const centres = new Map<string, L.LatLng>();
     const lit = props.highlightIds ? new Set(props.highlightIds) : null;
+    const opacity = props.fillOpacity ?? DEFAULT_FILL_OPACITY;
     const threats = new Set(props.threatIds ?? []);
     for (const t of board.territories) {
       const selected = t.id === props.selectedId;
@@ -161,7 +167,7 @@ export function BoardMap(props: BoardMapProps) {
           weight: selected || linkSource ? 3.5 : threat ? 3 : lit?.has(t.id) ? 2.5 : 1.5,
           dashArray: threat && !selected ? "8 5" : undefined,
           fillColor: color,
-          fillOpacity: dim ? 0.08 : t.ownerTeamId ? 0.55 : 0.35,
+          fillOpacity: dim ? Math.min(0.08, opacity * 0.2) : t.ownerTeamId ? opacity : opacity * 0.65,
           opacity: dim ? 0.4 : 1,
           bubblingMouseEvents: false,
         },
@@ -213,7 +219,24 @@ export function BoardMap(props: BoardMapProps) {
       if (focus) continue;
       L.polyline([ca, cb], { color: "#f5d76e", weight: 2, opacity: 0.8, dashArray: "6 6", interactive: false }).addTo(lines.current);
     }
-  }, [board, props.selectedId, props.linkFrom, props.highlightIds, props.threatIds]);
+  }, [board, props.selectedId, props.linkFrom, props.highlightIds, props.threatIds, props.fillOpacity]);
+
+  // Zoom to a newly selected region, once the side panel has made room.
+  useEffect(() => {
+    if (!props.zoomToSelected || !props.selectedId) return;
+    const map = mapRef.current!;
+    const t = board.territories.find((x) => x.id === props.selectedId);
+    if (!t) return;
+    touchedRef.current = true; // keep this view, not the whole-map fit
+    const timer = setTimeout(() => {
+      map.invalidateSize({ animate: false });
+      const bounds = L.latLngBounds(t.polygon.map((p) => toLatLng(map, p)));
+      map.flyToBounds(bounds, { padding: [80, 80], maxZoom: maxZoom + 0.5, duration: 0.6 });
+    }, 60);
+    return () => clearTimeout(timer);
+    // Only when the selection changes, not on every board update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.selectedId, props.zoomToSelected]);
 
   // Draw a new territory.
   useEffect(() => {

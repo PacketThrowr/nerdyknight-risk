@@ -10,6 +10,7 @@ export function Settings() {
   const [credit, setCredit] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const [dealt, setDealt] = useState<{ team: string; regions: number; touching: number }[] | null>(null);
 
   const reload = useCallback(async () => {
     const [settings, board, d] = await Promise.all([api.get<GameSettings>("/api/admin/settings"), fetchBoard(), api.get<DiscordStatus>("/api/admin/discord")]);
@@ -56,6 +57,49 @@ export function Settings() {
         <button className={`btn ${s.running ? "btn-danger" : "btn-primary"}`} onClick={() => act(() => api.post("/api/admin/game", { running: !s.running }), s.running ? "Game paused." : "Game started.")}>
           {s.running ? "Pause the game" : "Start the game"}
         </button>
+
+        <h4>Starting regions</h4>
+        <p className="muted small">
+          Deal every region on the map out to the teams at random, as evenly as possible. Each team gets at least the number below of regions that touch each other
+          (linked in the Map builder); the rest can be anywhere. Every region starts at its base HP. This replaces who holds what, so it only works while paused.
+        </p>
+        <div className="inline-form">
+          <label className="inline-label">
+            Touching regions per team (at least)
+            <input
+              type="number"
+              min={1}
+              max={50}
+              value={s.setup.minConnected}
+              onChange={(e) => setS({ ...s, setup: { minConnected: Math.max(1, Math.min(50, num(e.target.value) || 1)) } })}
+              style={{ width: 70 }}
+            />
+          </label>
+          <button
+            className="btn btn-ghost"
+            disabled={s.running}
+            onClick={() =>
+              confirm("Deal all the regions out to the teams at random? This replaces who holds every region.") &&
+              act(async () => {
+                const { running: _running, ...rules } = s;
+                await api.put("/api/admin/settings", rules);
+                const r = await api.post<{ teams: { team: string; regions: number; touching: number }[] }>("/api/admin/game/randomize");
+                setDealt(r.teams);
+              }, "Regions dealt out. Check the map, deal again if you like, then start the game.")
+            }
+          >
+            🎲 Randomize starting regions
+          </button>
+        </div>
+        {dealt && (
+          <ul className="small push-list">
+            {dealt.map((d) => (
+              <li key={d.team}>
+                <strong>{d.team}</strong>: {d.regions} regions, {d.touching} touching
+              </li>
+            ))}
+          </ul>
+        )}
       </div>
 
       <form

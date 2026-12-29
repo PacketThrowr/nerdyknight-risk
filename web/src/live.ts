@@ -35,6 +35,8 @@ export function describeEvent(e: GameEvent): string {
       return d.undone ? `${d.player}'s ${d.task} roll was undone by staff: ${d.reason}` : `${d.player}'s ${d.task} claim was denied: ${d.reason}`;
     case "regen":
       return `${d.territories} held territories regenerated ${d.hp} HP`;
+    case "dealt":
+      return `The ${d.regions} regions were dealt out to ${d.teams} teams`;
     case "game_started":
       return "The game is running";
     case "game_paused":

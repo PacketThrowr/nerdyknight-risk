@@ -261,3 +261,13 @@ code { background: #222733; padding: 1px 5px; border-radius: 4px; }
 .push-waiting { border-color: #f0c36d; }
 .push-list { margin: 6px 0 0; padding-left: 18px; }
 .ok-text { color: #4cd27a; }
+
+/* Map settings cog (bottom left of the map) */
+.map-settings { position: absolute; left: 10px; bottom: 10px; z-index: 600; }
+.map-cog { width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--border); background: rgba(15, 17, 21, 0.85); color: #e6e8ee; font-size: 20px; line-height: 1; cursor: pointer; }
+.map-cog:hover, .map-cog.active { border-color: #8aa4ff; }
+.map-settings-pop { position: absolute; left: 0; bottom: 44px; width: 240px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--border); background: rgba(15, 17, 21, 0.95); display: grid; gap: 8px; }
+.map-settings-pop label { display: grid; gap: 6px; font-size: 13px; }
+.map-settings-pop input[type="range"] { width: 100%; }
+.map-settings-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.inline-label { display: inline-flex; align-items: center; gap: 8px; }

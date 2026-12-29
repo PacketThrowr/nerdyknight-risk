@@ -491,6 +491,31 @@ test("regeneration and holding points: whole intervals, only while running, no c
 
 // ------------------------------------------------------ admin settings
 
+test("starting regions are dealt out at random: every region, even counts, each team with its touching group; only while paused", async () => {
+  ctx = await setupWithUsers();
+  const w = await world(ctx); // A-B-C linked, D alone; Red and Blue
+  const deal = () => ctx!.app.inject({ method: "POST", url: "/api/admin/game/randomize", cookies: ctx!.admin });
+  const current = (await w.inj("GET", "/api/admin/settings")).json();
+  expect(current.setup).toEqual({ minConnected: 3 });
+  // 2 teams × 3 touching regions can't fit in 4 regions.
+  expect((await deal()).json().error).toMatch(/needs 6 regions; the map has 4/);
+  await w.inj("PUT", "/api/admin/settings", { ...current, running: undefined, setup: { minConnected: 2 } });
+  // Only A-B-C touch, so two teams can't both have 2 touching: said plainly.
+  expect((await deal()).json().error).toMatch(/Couldn't give every team 2 regions that touch each other/);
+  await w.inj("PUT", "/api/admin/settings", { ...current, running: undefined, setup: { minConnected: 1 } });
+  const res = await deal();
+  expect(res.statusCode).toBe(200);
+  expect(res.json().teams.map((t: { team: string; regions: number }) => [t.team, t.regions])).toEqual([["Blue", 2], ["Red", 2]]);
+  const b = await board(ctx);
+  expect(b.territories.every((t: { ownerTeamId: string | null; currentHp: number }) => t.ownerTeamId && t.currentHp === 10)).toBe(true);
+  expect((await ctx.app.inject("/api/events")).json()[0]).toMatchObject({ type: "dealt", data: { teams: 2, regions: 4, minConnected: 1 } });
+  // Validated; admins only; not while the game runs.
+  expect((await w.inj("PUT", "/api/admin/settings", { ...current, running: undefined, setup: { minConnected: 0 } })).statusCode).toBe(400);
+  expect((await ctx.app.inject({ method: "POST", url: "/api/admin/game/randomize", cookies: ctx.nonAdmin })).statusCode).toBe(403);
+  await start(ctx);
+  expect((await deal()).json().error).toMatch(/Pause the game first/);
+});
+
 test("settings: validated (including Discord ids), and they change the rules", async () => {
   ctx = await setupWithUsers();
   const w = await world(ctx);

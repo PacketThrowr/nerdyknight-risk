@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, fetchBoard, type Board, type PublicTask, type Team, type Territory } from "../api";
-import { BoardMap } from "../components/BoardMap";
+import { BoardMap, DEFAULT_FILL_OPACITY } from "../components/BoardMap";
 import { useLive } from "../live";
 import { GodIcon, godName } from "../gods";
 import { attackersOf, attackTasks, groupTasks, healTasks, landless, ownedBy, targetsOf } from "../rules";
@@ -15,6 +15,7 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
   const [tasks, setTasks] = useState<PublicTask[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [sel, setSel] = useState<Selection>(null);
+  const [opacity, setOpacity] = useStoredOpacity();
 
   const refresh = useCallback(() => {
     fetchBoard().then(setBoard, (e) => setError(String(e.message ?? e)));
@@ -55,7 +56,15 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
     <div className="public">
       <div className="map-wrap">
         {ready ? (
-          <BoardMap board={board} selectedId={view.selectedId} highlightIds={view.highlightIds} threatIds={view.threatIds} onSelect={pickTerritory} />
+          <BoardMap
+            board={board}
+            selectedId={view.selectedId}
+            highlightIds={view.highlightIds}
+            threatIds={view.threatIds}
+            onSelect={pickTerritory}
+            fillOpacity={opacity}
+            zoomToSelected
+          />
         ) : (
           <div className="map-placeholder">
             <div>
@@ -91,6 +100,7 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
             ))}
           </div>
         )}
+        {ready && <MapSettings opacity={opacity} onOpacity={setOpacity} />}
         {board.map?.credit && <div className="map-credit">{board.map.credit}</div>}
       </div>
       {/* The side panel only shows for something clicked: a region, or a team's score. */}
@@ -327,5 +337,45 @@ function TerritoryRow(props: { t: Territory; tasks: PublicTask[]; verb: "heal" |
         <TaskList tasks={props.tasks} empty={props.verb === "heal" ? "No items belong to it, so nothing heals it." : "No items count against it."} />
       </details>
     </li>
+  );
+}
+
+// The map's shading, remembered in this browser.
+function useStoredOpacity(): [number, (v: number) => void] {
+  const KEY = "nkr-map-opacity";
+  const [value, setValue] = useState(() => {
+    const saved = Number(localStorage.getItem(KEY));
+    return Number.isFinite(saved) && saved > 0 && saved <= 1 ? saved : DEFAULT_FILL_OPACITY;
+  });
+  const set = (v: number) => {
+    setValue(v);
+    localStorage.setItem(KEY, String(v));
+  };
+  return [value, set];
+}
+
+// A cog over the map: how strongly regions are shaded.
+function MapSettings({ opacity, onOpacity }: { opacity: number; onOpacity: (v: number) => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="map-settings">
+      <button className={`map-cog${open ? " active" : ""}`} onClick={() => setOpen((o) => !o)} aria-label="Map settings" aria-expanded={open} title="Map settings">
+        ⚙
+      </button>
+      {open && (
+        <div className="map-settings-pop" role="dialog" aria-label="Map settings">
+          <label>
+            Region shading <strong>{Math.round(opacity * 100)}%</strong>
+            <input type="range" min={0.05} max={0.9} step={0.01} value={opacity} onChange={(e) => onOpacity(Number(e.target.value))} aria-label="Region shading" />
+          </label>
+          <div className="map-settings-row">
+            <span className="muted small">Held regions in the team's colour</span>
+            <button className="btn btn-ghost btn-sm" onClick={() => onOpacity(DEFAULT_FILL_OPACITY)}>
+              Reset
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

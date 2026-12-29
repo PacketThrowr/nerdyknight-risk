@@ -191,6 +191,7 @@ export interface GameSettings {
   regen: { enabled: boolean; amount: number; everyMinutes: number };
   points: { perCapture: number; perDamage: number; perTerritoryPerHour: number };
   capture: { hpAfterCapture: "half" | "base" | "max" };
+  setup: { minConnected: number };
   discord: {
     announceChannelId: string | null;
     reviewChannelId: string | null;

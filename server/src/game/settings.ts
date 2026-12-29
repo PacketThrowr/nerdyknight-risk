@@ -28,6 +28,11 @@ export const gameSettingsSchema = z.object({
     // (rounded up), its base HP, or its max HP.
     hpAfterCapture: z.enum(["half", "base", "max"]),
   }),
+  // Dealing out the starting regions (Settings → Randomize): each team gets
+  // at least this many regions that touch each other; the rest anywhere.
+  setup: z
+    .object({ minConnected: z.number().int().min(1).max(50) })
+    .default({ minConnected: 3 }),
   discord: z.object({
     // Captures and game start/pause are announced here (optional).
     announceChannelId: snowflake.nullable(),
@@ -48,6 +53,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   regen: { enabled: true, amount: 1, everyMinutes: 60 },
   points: { perCapture: 10, perDamage: 1, perTerritoryPerHour: 1 },
   capture: { hpAfterCapture: "half" },
+  setup: { minConnected: 3 },
   discord: { announceChannelId: null, reviewChannelId: null, teamCategoryId: null, staffRoleId: null, regionCategoryId: null },
 };
 

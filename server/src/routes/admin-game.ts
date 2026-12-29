@@ -7,7 +7,7 @@ import { maps, submissions, tasks, teams, territories, users } from "../db/schem
 import type { Config } from "../config.js";
 import type { DiscordLayout } from "../discord/layout.js";
 import type { LiveBus } from "../game/bus.js";
-import { adminSetTerritory, approveSubmission, GameError, publish, rejectSubmission, setRunning } from "../game/engine.js";
+import { adminSetTerritory, approveSubmission, GameError, randomizeStart, publish, rejectSubmission, setRunning } from "../game/engine.js";
 import { gameSettingsSchema, getSettings, putSettings } from "../game/settings.js";
 import { requireAdmin } from "./guards.js";
 
@@ -115,6 +115,9 @@ export async function adminGameRoutes(
     }
     return { ...next, discordError };
   });
+
+  // Deal the map's regions out to the teams at random (before starting).
+  app.post("/api/admin/game/randomize", async (req, reply) => run(reply, async () => ({ teams: await randomizeStart(db, { actorUserId: req.user!.id, rng, bus }) })));
 
   app.post("/api/admin/game", async (req, reply) => {
     const body = z.object({ running: z.boolean() }).safeParse(req.body);
