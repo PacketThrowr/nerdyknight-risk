@@ -62,7 +62,7 @@ async function world(c: Ctx) {
   const bGroup = (await inj("POST", "/api/admin/task-groups", { name: "B drops", territoryId: T.B!.id })).json();
   const aGroup = (await inj("POST", "/api/admin/task-groups", { name: "A drops", territoryId: T.A!.id })).json();
   const cGroup = (await inj("POST", "/api/admin/task-groups", { name: "C drops", territoryId: T.C!.id })).json();
-  const whip = (await inj("POST", "/api/admin/tasks", { name: "Whip", damage: "5", groupId: bGroup.id })).json();
+  const whip = (await inj("POST", "/api/admin/tasks", { name: "Whip", damage: "5", groupId: bGroup.id, notes: "Tradeable drop only" })).json();
   const ahrim = (await inj("POST", "/api/admin/tasks", { name: "Ahrim's hood", damage: "3", groupId: aGroup.id })).json();
   const seed = (await inj("POST", "/api/admin/tasks", { name: "Seed", damage: "4", groupId: cGroup.id })).json();
   const pet = (await inj("POST", "/api/admin/tasks", { name: "Pet", damage: "50" })).json();
@@ -172,7 +172,7 @@ test("the team comes from the player's Discord role; info commands answer privat
   expect((await cmd(ctx, "territories", OTHER_CH, w.redRole)).data.content).toMatch(/holds 1:[\s\S]*\*\*A\*\* 10\/15 HP <#510000000000000001>/);
   expect((await cmd(ctx, "targets", OTHER_CH, w.blueRole)).data.content).toMatch(/can't attack anything/);
   const tasks = (await cmd(ctx, "tasks", OTHER_CH, [])).data.content;
-  expect(tasks).toMatch(/__A__ <#510000000000000001>\n• \*\*Ahrim's hood\*\* — 3 · A drops[\s\S]*__B__ <#510000000000000002>\n• \*\*Whip\*\* — 5[\s\S]*__Any region__\n• \*\*Dice\*\*/);
+  expect(tasks).toMatch(/__A__ <#510000000000000001>\n• \*\*Ahrim's hood\*\* — 3 · A drops[\s\S]*__B__ <#510000000000000002>\n• \*\*Whip\*\* — 5 · B drops\n  ℹ️ Tradeable drop only[\s\S]*__Any region__\n• \*\*Dice\*\*/);
   expect((await cmd(ctx, "standings", OTHER_CH, [])).data.content).toMatch(/Standings:[\s\S]*Red/);
 });
 
@@ -191,7 +191,7 @@ test("/submit in a region's channel opens a form with that region's items, a req
   expect(item).toMatchObject({ type: 18, label: "Item", description: "Attacks B (10/15 HP) for Red", component: { type: 3, custom_id: "item", required: true } });
   // B's own items first, then items for any region; never another region's.
   expect(item.component.options).toEqual([
-    { label: "Whip", value: w.whip.id, description: "🎲 5 · B drops" },
+    { label: "Whip", value: w.whip.id, description: "🎲 5 · B drops · ℹ️ Tradeable drop only" },
     { label: "Dice", value: w.dice.id, description: "🎲 2d6+1 · any region" },
     { label: "Pet", value: w.pet.id, description: "🎲 50 · any region" },
   ]);
@@ -225,7 +225,7 @@ test("a claim opens a thread in the region channel with the screenshot and staff
   expect(post.body.content).toBe(`<@&${STAFF_ROLE}> a claim to review:`);
   expect(post.body.allowed_mentions).toEqual({ roles: [STAFF_ROLE] });
   const e = embedOf(post.body);
-  expect(e.fields!.map((f) => `${f.name}: ${f.value}`)).toEqual([`Player: <@${PLAYER.id}>`, "Team: Red", "Attacks: B · 10/15 HP", "Item: Whip (B drops)", "Dice: 🎲 5", "Note: gz me"]);
+  expect(e.fields!.map((f) => `${f.name}: ${f.value}`)).toEqual([`Player: <@${PLAYER.id}>`, "Team: Red", "Attacks: B · 10/15 HP", "Item: Whip (B drops)\nℹ️ Tradeable drop only", "Dice: 🎲 5", "Note: gz me"]);
   expect(e.image!.url).toBe("attachment://screenshot.png");
   expect(post.files!.map((f) => [f.name, f.type])).toEqual([["screenshot.png", "image/png"]]);
   expect(post.body.components).toEqual([

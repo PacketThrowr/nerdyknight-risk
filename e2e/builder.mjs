@@ -134,6 +134,7 @@ await page.waitForSelector('input[aria-label="Slayer name"]');
 await page.fill('input[placeholder^="Task"]', "Abyssal whip drop");
 await page.selectOption('select[aria-label="Group"]', { label: "Slayer" });
 await page.fill('input[placeholder="Damage"]', " 2D6 + 1 ");
+await page.fill('input[aria-label="Note"]', "Must be a tradeable drop, not a reclaim");
 await page.click('button:has-text("Add task")');
 await page.waitForSelector("text=Abyssal whip drop");
 await page.fill('input[placeholder^="Task"]', "Bad dice");

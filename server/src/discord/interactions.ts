@@ -131,7 +131,7 @@ export async function discordRoutes(
   async function itemsFor(teamId: string, t: typeof territories.$inferSelect) {
     const own = t.ownerTeamId === teamId;
     const rows = await db
-      .select({ id: tasks.id, name: tasks.name, damage: tasks.damage, group: taskGroups.name, home: taskGroups.territoryId })
+      .select({ id: tasks.id, name: tasks.name, damage: tasks.damage, notes: tasks.notes, group: taskGroups.name, home: taskGroups.territoryId })
       .from(tasks)
       .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
       .where(and(eq(tasks.isActive, true), own ? eq(taskGroups.territoryId, t.id) : or(eq(taskGroups.territoryId, t.id), isNull(taskGroups.territoryId))))
@@ -171,7 +171,8 @@ export async function discordRoutes(
               options: items.slice(0, 25).map((k) => ({
                 label: k.name.slice(0, 100),
                 value: k.id,
-                description: `🎲 ${k.damage}${k.group ? ` · ${k.group}` : ""}${k.home ? "" : " · any region"}`.slice(0, 100),
+                // Dice, group, and the item's note if it has one (Discord allows 100 characters).
+                description: `🎲 ${k.damage}${k.group ? ` · ${k.group}` : ""}${k.home ? "" : " · any region"}${k.notes ? ` · ℹ️ ${k.notes}` : ""}`.slice(0, 100),
               })),
             },
           },
@@ -369,7 +370,7 @@ export async function discordRoutes(
 
   async function tasksReply() {
     const rows = await db
-      .select({ name: tasks.name, damage: tasks.damage, group: taskGroups.name, region: territories.name, channel: territories.discordChannelId })
+      .select({ name: tasks.name, damage: tasks.damage, notes: tasks.notes, group: taskGroups.name, region: territories.name, channel: territories.discordChannelId })
       .from(tasks)
       .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
       .leftJoin(territories, eq(territories.id, taskGroups.territoryId))
@@ -384,7 +385,7 @@ export async function discordRoutes(
         current = head;
         lines.push(head);
       }
-      lines.push(`• **${t.name}** — ${t.damage}${t.group ? ` · ${t.group}` : ""}`);
+      lines.push(`• **${t.name}** — ${t.damage}${t.group ? ` · ${t.group}` : ""}${t.notes ? `\n  ℹ️ ${t.notes.slice(0, 200)}` : ""}`);
     }
     const more = rows.length > 40 ? `\n…and ${rows.length - 40} more on the website.` : "";
     return ephemeral(`📜 Items (dice):\n${lines.join("\n")}${more}\n${config.PUBLIC_URL}/#/tasks`);

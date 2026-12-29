@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { InfoTip } from "../components/InfoTip";
 import { api, ApiError, fetchBoard, type Task, type TaskGroup, type Territory } from "../api";
 
 // Admins: item groups (e.g. "Corrupted Gauntlet"), each belonging to a map
@@ -9,7 +10,7 @@ export function Tasks() {
   const [groups, setGroups] = useState<TaskGroup[]>([]);
   const [regions, setRegions] = useState<Territory[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState({ name: "", groupId: "", damage: "1d6" });
+  const [draft, setDraft] = useState({ name: "", groupId: "", damage: "1d6", notes: "" });
   const [newGroup, setNewGroup] = useState({ name: "", territoryId: "" });
   const [filter, setFilter] = useState<string>("all");
 
@@ -126,7 +127,8 @@ export function Tasks() {
         className="panel inline-form wrap"
         onSubmit={async (e) => {
           e.preventDefault();
-          if (await act(() => api.post("/api/admin/tasks", { name: draft.name, damage: draft.damage, groupId: draft.groupId || null }))) setDraft({ ...draft, name: "" });
+          if (await act(() => api.post("/api/admin/tasks", { name: draft.name, damage: draft.damage, groupId: draft.groupId || null, notes: draft.notes.trim() || null })))
+            setDraft({ ...draft, name: "", notes: "" });
         }}
       >
         <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="Task (e.g. Enhanced weapon seed)" required maxLength={120} className="grow" />
@@ -139,6 +141,7 @@ export function Tasks() {
           ))}
         </select>
         <input value={draft.damage} onChange={(e) => setDraft({ ...draft, damage: e.target.value })} placeholder="Damage" required maxLength={20} className="narrow" />
+        <input value={draft.notes} onChange={(e) => setDraft({ ...draft, notes: e.target.value })} placeholder="Note (optional, shown as ⓘ)" maxLength={500} className="grow" aria-label="Note" />
         <button className="btn btn-primary" type="submit">
           Add task
         </button>
@@ -163,6 +166,7 @@ export function Tasks() {
               <th>Task</th>
               <th>Group</th>
               <th>Damage</th>
+              <th>Note (shown as ⓘ)</th>
               <th>Active</th>
               <th />
             </tr>
@@ -191,7 +195,9 @@ function TaskRow({ task, groups, act }: { task: Task; groups: TaskGroup[]; act: 
   const region = groups.find((g) => g.id === task.groupId)?.territoryName;
   return (
     <tr className={task.isActive ? "" : "row-off"}>
-      <td>{task.name}</td>
+      <td>
+        {task.name} <InfoTip text={task.notes} />
+      </td>
       <td>
         <select value={task.groupId ?? ""} onChange={(e) => act(() => api.patch(`/api/admin/tasks/${task.id}`, { groupId: e.target.value || null }))} aria-label={`${task.name} group`}>
           <option value="">No group</option>
@@ -210,6 +216,16 @@ function TaskRow({ task, groups, act }: { task: Task; groups: TaskGroup[]; act: 
           onChange={(e) => setDamage(e.target.value)}
           onBlur={() => damage !== task.damage && act(() => api.patch(`/api/admin/tasks/${task.id}`, { damage })).then((ok) => ok || setDamage(task.damage))}
           aria-label={`${task.name} damage`}
+        />
+      </td>
+      <td>
+        <input
+          defaultValue={task.notes ?? ""}
+          key={task.notes ?? ""}
+          maxLength={500}
+          placeholder="None"
+          onBlur={(e) => e.target.value.trim() !== (task.notes ?? "") && act(() => api.patch(`/api/admin/tasks/${task.id}`, { notes: e.target.value.trim() || null }))}
+          aria-label={`${task.name} note`}
         />
       </td>
       <td>

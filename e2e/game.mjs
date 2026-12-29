@@ -168,6 +168,9 @@ await watcher.waitForTimeout(1200);
 log(`zoomed to the region: ${Math.round(before)}px -> ${Math.round(await widthOf())}px wide`);
 log("territory panel:", (await watcher.locator(".detail").innerText()).replace(/\s+/g, " ").slice(0, 300));
 log("attack lines on map:", await watcher.locator("path.attack-line").count());
+await watcher.locator(".detail .info-tip-btn").first().hover();
+log("item note on hover:", await watcher.locator(".detail .info-tip-text").first().innerText(), "| visible:", await watcher.locator(".detail .info-tip-text").first().isVisible());
+await watcher.screenshot({ path: `${OUT}/public-item-note.png` });
 await watcher.screenshot({ path: `${OUT}/public-territory.png` });
 
 // The map's cog: region shading.

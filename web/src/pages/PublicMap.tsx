@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, fetchBoard, type Board, type PublicTask, type Team, type Territory } from "../api";
 import { BoardMap, DEFAULT_FILL_OPACITY } from "../components/BoardMap";
+import { InfoTip } from "../components/InfoTip";
 import { useLive } from "../live";
 import { eventLabel, pointsText, rankTeams } from "../score";
 import { GodIcon, godName } from "../gods";
@@ -161,7 +162,9 @@ function TaskList({ tasks, empty }: { tasks: PublicTask[]; empty: string }) {
           <ul>
             {g.tasks.map((k) => (
               <li key={k.id}>
-                <span className="grow">{k.name}</span>
+                <span className="grow">
+                  {k.name} <InfoTip text={k.notes} />
+                </span>
                 <span className="dice-chip">🎲 {k.damage}</span>
               </li>
             ))}

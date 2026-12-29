@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, type PublicTask } from "../api";
+import { InfoTip } from "../components/InfoTip";
 
 // Public: what counts, where, and how hard it hits.
 export function TasksView() {
@@ -35,9 +36,10 @@ export function TasksView() {
             <tbody>
               {g.list.map((t) => (
                 <tr key={t.id}>
-                  <td>{t.name}</td>
+                  <td>
+                    {t.name} <InfoTip text={t.notes} />
+                  </td>
                   <td className="dice">{t.damage}</td>
-                  <td className="muted">{t.notes}</td>
                 </tr>
               ))}
             </tbody>
