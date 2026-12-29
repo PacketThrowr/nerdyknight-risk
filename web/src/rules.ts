@@ -60,11 +60,11 @@ export function targetsOf(board: Board, teamId: string, tasks?: PublicTask[]): T
 }
 
 // Tasks grouped for display: each group (with its region), then the ungrouped ones.
-export function groupTasks(tasks: PublicTask[]): { key: string; name: string; region: string | null; tasks: PublicTask[] }[] {
-  const groups = new Map<string, { key: string; name: string; region: string | null; tasks: PublicTask[] }>();
+export function groupTasks(tasks: PublicTask[]): { key: string; name: string; notes: string | null; region: string | null; tasks: PublicTask[] }[] {
+  const groups = new Map<string, { key: string; name: string; notes: string | null; region: string | null; tasks: PublicTask[] }>();
   for (const k of tasks) {
     const key = k.group?.id ?? "_none";
-    const g = groups.get(key) ?? { key, name: k.group?.name ?? "Other tasks", region: k.territory?.name ?? null, tasks: [] };
+    const g = groups.get(key) ?? { key, name: k.group?.name ?? "Other tasks", notes: k.group?.notes ?? null, region: k.territory?.name ?? null, tasks: [] };
     g.tasks.push(k);
     groups.set(key, g);
   }

@@ -56,6 +56,7 @@ export async function gameRoutes(app: FastifyInstance, { config, db, bus }: { co
         notes: tasks.notes,
         groupId: taskGroups.id,
         groupName: taskGroups.name,
+        groupNotes: taskGroups.notes,
         territoryId: territories.id,
         territoryName: territories.name,
       })
@@ -64,9 +65,9 @@ export async function gameRoutes(app: FastifyInstance, { config, db, bus }: { co
       .leftJoin(territories, eq(territories.id, taskGroups.territoryId))
       .where(eq(tasks.isActive, true))
       .orderBy(sql`${taskGroups.name} nulls last`, asc(tasks.name));
-    return rows.map(({ groupId, groupName, territoryId, territoryName, ...t }) => ({
+    return rows.map(({ groupId, groupName, groupNotes, territoryId, territoryName, ...t }) => ({
       ...t,
-      group: groupId ? { id: groupId, name: groupName! } : null,
+      group: groupId ? { id: groupId, name: groupName!, notes: groupNotes } : null,
       territory: territoryId ? { id: territoryId, name: territoryName! } : null,
     }));
   });

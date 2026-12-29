@@ -11,10 +11,10 @@ export function TasksView() {
   }, []);
   if (!tasks) return <div className="page-msg">Loading…</div>;
   const shown = tasks.filter((t) => !q || `${t.name} ${t.group?.name ?? ""} ${t.territory?.name ?? ""}`.toLowerCase().includes(q.toLowerCase()));
-  const groups = new Map<string, { name: string; region: string | null; list: PublicTask[] }>();
+  const groups = new Map<string, { name: string; notes: string | null; region: string | null; list: PublicTask[] }>();
   for (const t of shown) {
     const key = t.group?.id ?? "";
-    if (!groups.has(key)) groups.set(key, { name: t.group?.name ?? "Other items", region: t.territory?.name ?? null, list: [] });
+    if (!groups.has(key)) groups.set(key, { name: t.group?.name ?? "Other items", notes: t.group?.notes ?? null, region: t.territory?.name ?? null, list: [] });
     groups.get(key)!.list.push(t);
   }
   return (
@@ -29,7 +29,9 @@ export function TasksView() {
       {[...groups.values()].map((g) => (
         <div key={g.name} className="panel">
           <div className="panel-head">
-            <h3>{g.name}</h3>
+            <h3>
+              {g.name} <InfoTip text={g.notes} />
+            </h3>
             <span className={g.region ? "badge" : "muted"}>{g.region ? `Belongs to ${g.region}` : "Any region"}</span>
           </div>
           <table className="table">

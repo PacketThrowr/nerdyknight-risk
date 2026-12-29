@@ -131,7 +131,7 @@ export async function discordRoutes(
   async function itemsFor(teamId: string, t: typeof territories.$inferSelect) {
     const own = t.ownerTeamId === teamId;
     const rows = await db
-      .select({ id: tasks.id, name: tasks.name, damage: tasks.damage, notes: tasks.notes, group: taskGroups.name, home: taskGroups.territoryId })
+      .select({ id: tasks.id, name: tasks.name, damage: tasks.damage, notes: tasks.notes, group: taskGroups.name, groupNotes: taskGroups.notes, home: taskGroups.territoryId })
       .from(tasks)
       .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
       .where(and(eq(tasks.isActive, true), own ? eq(taskGroups.territoryId, t.id) : or(eq(taskGroups.territoryId, t.id), isNull(taskGroups.territoryId))))
@@ -173,7 +173,7 @@ export async function discordRoutes(
                 label: k.name.slice(0, 100),
                 value: k.id,
                 // Dice, group, and the item's note if it has one (Discord allows 100 characters).
-                description: `🎲 ${k.damage}${k.group ? ` · ${k.group}` : ""}${k.home ? "" : " · any region"}${k.notes ? ` · ℹ️ ${k.notes}` : ""}`.slice(0, 100),
+                description: `🎲 ${k.damage}${k.group ? ` · ${k.group}` : ""}${k.home ? "" : " · any region"}${k.notes || k.groupNotes ? ` · ℹ️ ${[k.notes, k.groupNotes].filter(Boolean).join(" · ")}` : ""}`.slice(0, 100),
               })),
             },
           },
@@ -371,7 +371,7 @@ export async function discordRoutes(
 
   async function tasksReply() {
     const rows = await db
-      .select({ name: tasks.name, damage: tasks.damage, notes: tasks.notes, group: taskGroups.name, region: territories.name, channel: territories.discordChannelId })
+      .select({ name: tasks.name, damage: tasks.damage, notes: tasks.notes, group: taskGroups.name, groupNotes: taskGroups.notes, region: territories.name, channel: territories.discordChannelId })
       .from(tasks)
       .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
       .leftJoin(territories, eq(territories.id, taskGroups.territoryId))
@@ -380,11 +380,17 @@ export async function discordRoutes(
     if (!rows.length) return ephemeral("No items yet.");
     const lines: string[] = [];
     let current: string | undefined;
+    const noted = new Set<string>();
     for (const t of rows.slice(0, 40)) {
       const head = t.region ? `__${t.region}__${t.channel ? ` <#${t.channel}>` : ""}` : "__Any region__";
       if (head !== current) {
         current = head;
         lines.push(head);
+      }
+      // A group's note, once, before its first item.
+      if (t.group && t.groupNotes && !noted.has(t.group)) {
+        noted.add(t.group);
+        lines.push(`ℹ️ *${t.group}*: ${t.groupNotes.slice(0, 200)}`);
       }
       lines.push(`• **${t.name}** — ${t.damage}${t.group ? ` · ${t.group}` : ""}${t.notes ? `\n  ℹ️ ${t.notes.slice(0, 200)}` : ""}`);
     }

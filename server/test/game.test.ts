@@ -988,3 +988,31 @@ test("item groups: unique names, real regions; deleting a region or group frees 
   await inj("DELETE", `/api/admin/task-groups/${bGroup.id}`);
   expect((await inj("GET", "/api/admin/tasks")).json().find((t: { id: string }) => t.id === whip.id).groupId).toBeNull();
 });
+
+test("a task group can carry a note: admin list, public tasks, /tasks, the form and the claim post", async () => {
+  ctx = await setupWithUsers();
+  const w = await world(ctx);
+  const patched = (await w.inj("PATCH", `/api/admin/task-groups/${w.bGroup.id}`, { notes: "  Kill count screenshots only " })).json();
+  expect(patched.notes).toBe("Kill count screenshots only");
+  expect((await w.inj("GET", "/api/admin/task-groups")).json().find((g: { id: string }) => g.id === w.bGroup.id).notes).toBe("Kill count screenshots only");
+  expect((await w.inj("POST", "/api/admin/task-groups", { name: "Long", notes: "x".repeat(501) })).statusCode).toBe(400);
+  const made = (await w.inj("POST", "/api/admin/task-groups", { name: "Plain", notes: "" })).json();
+  expect(made.notes).toBeNull();
+  const pub = (await ctx.app.inject("/api/tasks")).json();
+  expect(pub.find((t: { id: string }) => t.id === w.whip.id).group).toEqual({ id: w.bGroup.id, name: "B drops", notes: "Kill count screenshots only" });
+  expect(pub.find((t: { id: string }) => t.id === w.ahrim.id).group.notes).toBeNull();
+  // /tasks: the note once, before the group's first item.
+  const tasks = (await cmd(ctx, "tasks", OTHER_CH, [])).data.content;
+  expect(tasks).toMatch(/__B__ <#510000000000000002>\nℹ️ \*B drops\*: Kill count screenshots only\n• \*\*Whip\*\*/);
+  expect(tasks.match(/Kill count/g)).toHaveLength(1);
+  // The form's option and the claim post.
+  await setDiscord(w, { reviewChannelId: REVIEW_CH, staffRoleId: STAFF_ROLE });
+  await start(ctx);
+  const form = await cmd(ctx, "submit", CH.B, w.redRole);
+  expect(form.data.components[0].component.options[0].description).toBe("🎲 5 · B drops · ℹ️ Tradeable drop only · Kill count screenshots only");
+  await redClaims(ctx, w, w.whip.id, "B");
+  const post = ctx.discord.messages.find((m) => m.channelId === ctx!.discord.threads[0]!.id)!;
+  expect(embedOf(post.body).fields!.find((f) => f.name === "Item")!.value).toBe("Whip (B drops)\nℹ️ Tradeable drop only\nℹ️ B drops: Kill count screenshots only");
+  // Clearing it.
+  expect((await w.inj("PATCH", `/api/admin/task-groups/${w.bGroup.id}`, { notes: null })).json().notes).toBeNull();
+});

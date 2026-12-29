@@ -163,6 +163,8 @@ export const taskGroups = pgTable("task_groups", {
   name: text("name").notNull().unique(),
   // The map region (territory) whose items these are: they damage it, or heal it for its owner.
   territoryId: uuid("territory_id").references(() => territories.id, { onDelete: "set null" }),
+  // Optional note for players (shown as ⓘ on the site and in Discord).
+  notes: text("notes"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

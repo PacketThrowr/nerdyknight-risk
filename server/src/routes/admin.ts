@@ -409,11 +409,16 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
   // ----------------------------------------------------------------- tasks
   // ---------------------------------------------------------- task groups
   // A group's items belong to one map region (territory): they damage it, or heal it for its owner.
-  const groupBody = z.object({ name: z.string().trim().min(1).max(80), territoryId: uuid.nullable().optional() });
+  const groupBody = z.object({
+    name: z.string().trim().min(1).max(80),
+    territoryId: uuid.nullable().optional(),
+    // Empty means no note.
+    notes: z.string().trim().max(500).nullable().optional().transform((v) => (v === "" ? null : v)),
+  });
 
   app.get("/api/admin/task-groups", async () =>
     db
-      .select({ id: taskGroups.id, name: taskGroups.name, territoryId: taskGroups.territoryId, territoryName: territories.name })
+      .select({ id: taskGroups.id, name: taskGroups.name, notes: taskGroups.notes, territoryId: taskGroups.territoryId, territoryName: territories.name })
       .from(taskGroups)
       .leftJoin(territories, eq(territories.id, taskGroups.territoryId))
       .orderBy(asc(taskGroups.name)),

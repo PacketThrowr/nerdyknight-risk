@@ -60,7 +60,7 @@ export async function claimPost(c: Claim, config: Config, staffRoleId: string | 
     { name: "Player", value: `<@${c.player.discordId}>`, inline: true },
     { name: "Team", value: c.team.name, inline: true },
     { name: heal ? "Heals" : "Attacks", value: t ? `${t.name} · ${t.currentHp}/${t.maxHp} HP` : "?", inline: true },
-    { name: "Item", value: `${c.task.name}${c.group ? ` (${c.group.name})` : ""}${c.task.notes ? `\nℹ️ ${c.task.notes.slice(0, 300)}` : ""}`, inline: true },
+    { name: "Item", value: `${c.task.name}${c.group ? ` (${c.group.name})` : ""}${c.task.notes ? `\nℹ️ ${c.task.notes.slice(0, 300)}` : ""}${c.group?.notes ? `\nℹ️ ${c.group.name}: ${c.group.notes.slice(0, 300)}` : ""}`, inline: true },
     { name: "Dice", value: `🎲 ${c.task.damage}`, inline: true },
   ];
   if (c.sub.note) fields.push({ name: "Note", value: c.sub.note.slice(0, 1000), inline: false });

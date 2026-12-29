@@ -164,7 +164,7 @@ function TaskList({ tasks, empty }: { tasks: PublicTask[]; empty: string }) {
       {groupTasks(tasks).map((g) => (
         <div key={g.key} className="task-group">
           <div className="task-group-name">
-            {g.name}
+            {g.name} <InfoTip text={g.notes} />
             <span className="muted small">{g.region ? ` · ${g.region}` : g.key === "_none" ? " · any region" : ""}</span>
           </div>
           <ul>

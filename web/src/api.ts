@@ -125,7 +125,7 @@ export interface PublicTask {
   name: string;
   damage: string;
   notes: string | null;
-  group: { id: string; name: string } | null;
+  group: { id: string; name: string; notes: string | null } | null;
   // The map region (territory) the item belongs to; null: any region.
   territory: { id: string; name: string } | null;
 }
@@ -133,6 +133,7 @@ export interface PublicTask {
 export interface TaskGroup {
   id: string;
   name: string;
+  notes: string | null;
   territoryId: string | null;
   territoryName: string | null;
 }

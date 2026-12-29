@@ -11,7 +11,7 @@ export function Tasks() {
   const [regions, setRegions] = useState<Territory[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState({ name: "", groupId: "", damage: "1d6", notes: "" });
-  const [newGroup, setNewGroup] = useState({ name: "", territoryId: "" });
+  const [newGroup, setNewGroup] = useState({ name: "", territoryId: "", notes: "" });
   const [filter, setFilter] = useState<string>("all");
 
   const reload = useCallback(async () => {
@@ -60,6 +60,7 @@ export function Tasks() {
               <tr>
                 <th>Group</th>
                 <th>Map region</th>
+                <th>Note</th>
                 <th>Tasks</th>
                 <th />
               </tr>
@@ -86,6 +87,16 @@ export function Tasks() {
                       ))}
                     </select>
                   </td>
+                  <td>
+                    <input
+                      defaultValue={g.notes ?? ""}
+                      key={g.notes ?? ""}
+                      maxLength={500}
+                      placeholder="Optional, shown as ⓘ"
+                      onBlur={(e) => e.target.value.trim() !== (g.notes ?? "") && act(() => api.patch(`/api/admin/task-groups/${g.id}`, { notes: e.target.value.trim() || null }))}
+                      aria-label={`${g.name} note`}
+                    />
+                  </td>
                   <td className="muted">{count(g.id)}</td>
                   <td>
                     <button
@@ -105,7 +116,8 @@ export function Tasks() {
           className="inline-form"
           onSubmit={async (e) => {
             e.preventDefault();
-            if (await act(() => api.post("/api/admin/task-groups", { name: newGroup.name, territoryId: newGroup.territoryId || null }))) setNewGroup({ name: "", territoryId: "" });
+            if (await act(() => api.post("/api/admin/task-groups", { name: newGroup.name, territoryId: newGroup.territoryId || null, notes: newGroup.notes.trim() || null })))
+              setNewGroup({ name: "", territoryId: "", notes: "" });
           }}
         >
           <input value={newGroup.name} onChange={(e) => setNewGroup({ ...newGroup, name: e.target.value })} placeholder="New group (e.g. Corrupted Gauntlet)" required maxLength={80} className="grow" />
@@ -117,6 +129,7 @@ export function Tasks() {
               </option>
             ))}
           </select>
+          <input value={newGroup.notes} onChange={(e) => setNewGroup({ ...newGroup, notes: e.target.value })} placeholder="Note (optional, shown as ⓘ)" maxLength={500} className="grow" aria-label="New group note" />
           <button className="btn btn-ghost" type="submit">
             Add group
           </button>
