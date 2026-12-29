@@ -25,6 +25,15 @@ export interface MessagePayload {
   attachments?: unknown[];
 }
 
+// A channel permission overwrite: a role (type 0) or a member (type 1),
+// with allow/deny permission bitfields as decimal strings.
+export interface Overwrite {
+  id: string;
+  type: 0 | 1;
+  allow: string;
+  deny: string;
+}
+
 export interface FileUpload {
   name: string;
   data: Buffer;
@@ -110,6 +119,11 @@ export class DiscordBot {
       .map((c) => ({ id: c.id, name: c.name, category: c.parent_id ? (categories.get(c.parent_id)?.name ?? null) : null }));
   }
 
+  async voiceChannels(guildId: string) {
+    const all = await this.call<Channel[]>("GET", `/guilds/${guildId}/channels`);
+    return all.filter((c) => c.type === 2).map((c) => ({ id: c.id, name: c.name }));
+  }
+
   roles(guildId: string) {
     return this.call<Role[]>("GET", `/guilds/${guildId}/roles`);
   }
@@ -122,11 +136,13 @@ export class DiscordBot {
     return this.call<Role>("PATCH", `/guilds/${guildId}/roles/${roleId}`, body);
   }
 
-  createChannel(guildId: string, body: { name: string; type: 0 | 4; parent_id?: string | null; topic?: string }) {
+  // Text (0), voice (2) or a category (4).
+  createChannel(guildId: string, body: { name: string; type: 0 | 2 | 4; parent_id?: string | null; topic?: string; permission_overwrites?: Overwrite[] }) {
     return this.call<{ id: string; name: string; parent_id: string | null }>("POST", `/guilds/${guildId}/channels`, body);
   }
 
-  editChannel(channelId: string, body: { name?: string; topic?: string }) {
+  // Overwrites given here replace all of the channel's.
+  editChannel(channelId: string, body: { name?: string; topic?: string; parent_id?: string | null; permission_overwrites?: Overwrite[] }) {
     return this.call<{ id: string; name: string }>("PATCH", `/channels/${channelId}`, body);
   }
 
@@ -171,10 +187,13 @@ export class DiscordBot {
 }
 
 // Invite link for the bot: Manage Channels (team and region channels),
-// Manage Roles (team roles), View Channels, Send Messages, Embed Links,
-// Attach Files, Read Message History, Create Public Threads and Send
-// Messages in Threads (claim threads); plus slash commands.
-export const BOT_PERMISSIONS = (1n << 4n) | (1n << 10n) | (1n << 11n) | (1n << 14n) | (1n << 15n) | (1n << 16n) | (1n << 28n) | (1n << 35n) | (1n << 38n);
+// Manage Roles (team roles, and who sees which channel), View Channels, Send
+// Messages, Embed Links, Attach Files, Read Message History, Create Public
+// Threads and Send Messages in Threads (claim threads); plus slash commands.
+// It also needs every permission it grants in channel overwrites (a bot can
+// only allow what it has): Add Reactions, Stream, Connect, Speak, Use Voice
+// Activity, Use Application Commands.
+export const BOT_PERMISSIONS = [4n, 6n, 9n, 10n, 11n, 14n, 15n, 16n, 20n, 21n, 25n, 28n, 31n, 35n, 38n].reduce((a, b) => a | (1n << b), 0n);
 export function inviteUrl(applicationId: string, guildId?: string) {
   const perms = BOT_PERMISSIONS;
   const q = new URLSearchParams({ client_id: applicationId, scope: "bot applications.commands", permissions: perms.toString() });

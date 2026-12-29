@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { Db } from "../db/client.js";
 import { maps, submissions, tasks, teams, territories, users } from "../db/schema.js";
 import type { Config } from "../config.js";
+import type { DiscordLayout } from "../discord/layout.js";
 import type { LiveBus } from "../game/bus.js";
 import { adminSetTerritory, approveSubmission, GameError, publish, rejectSubmission, setRunning } from "../game/engine.js";
 import { gameSettingsSchema, getSettings, putSettings } from "../game/settings.js";
@@ -25,7 +26,10 @@ async function run<T>(reply: FastifyReply, fn: () => Promise<T>) {
   }
 }
 
-export async function adminGameRoutes(app: FastifyInstance, { db, bus, rng, config }: { db: Db; bus: LiveBus; rng?: () => number; config: Config }) {
+export async function adminGameRoutes(
+  app: FastifyInstance,
+  { db, bus, rng, config, layout }: { db: Db; bus: LiveBus; rng?: () => number; config: Config; layout: DiscordLayout },
+) {
   app.addHook("preHandler", requireAdmin);
 
   // ------------------------------------------------------------ submissions
@@ -103,7 +107,13 @@ export async function adminGameRoutes(app: FastifyInstance, { db, bus, rng, conf
     const next = { ...parsed.data, running: current.running };
     await putSettings(db, next);
     publish(bus, []);
-    return next;
+    // A new staff role: every team and region channel is opened to it instead.
+    let discordError: string | null = null;
+    if (next.discord.staffRoleId !== current.discord.staffRoleId) {
+      layout.forgetStaffRole();
+      discordError = (await layout.syncAll()).join("; ") || null;
+    }
+    return { ...next, discordError };
   });
 
   app.post("/api/admin/game", async (req, reply) => {

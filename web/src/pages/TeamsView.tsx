@@ -13,7 +13,7 @@ export function TeamsView() {
   const byId = useMemo(() => new Map((board?.territories ?? []).map((t) => [t.id, t])), [board]);
   if (!board) return <div className="page-msg">Loading…</div>;
 
-  const regionName = (id: string | null) => board.regions.find((r) => r.id === id)?.name ?? "No region";
+  const regionName = (id: string | null) => board.regions.find((r) => r.id === id)?.name ?? "No continent";
   const neighbours = (id: string) =>
     board.links.filter(([a, b]) => a === id || b === id).map(([a, b]) => (a === id ? b : a));
   const ranked = [...board.teams].sort((a, b) => b.points - a.points || b.held - a.held);

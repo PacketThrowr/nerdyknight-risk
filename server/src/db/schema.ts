@@ -71,6 +71,9 @@ export const regions = pgTable("regions", {
     .references(() => maps.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
   color: text("color").notNull().default("#8a8f9c"),
+  // Shown as a "continent" on the site: its map regions' Discord channels
+  // live in this category (named after it).
+  discordCategoryId: text("discord_category_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -80,9 +83,10 @@ export const teams = pgTable("teams", {
   color: text("color").notNull(),
   // Guthix, Saradomin, Zamorak, Armadyl, Bandos, Zaros or Seren (src/game/gods.ts).
   god: text("god", { enum: ["guthix", "saradomin", "zamorak", "armadyl", "bandos", "zaros", "seren"] }).notNull().default("guthix"),
-  // The team's Discord channel: where its players use /submit and where the
-  // bot posts its rolls and results. Whoever posts there is on the team.
+  // The team's own Discord text and voice channels (team role and staff
+  // only), and its role: whoever has the role is on the team.
   discordChannelId: text("discord_channel_id").unique(),
+  discordVoiceChannelId: text("discord_voice_channel_id").unique(),
   discordRoleId: text("discord_role_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

@@ -19,6 +19,7 @@ import { gameRoutes } from "./routes/game.js";
 import { LiveBus } from "./game/bus.js";
 import { DiscordBot } from "./discord/rest.js";
 import { discordRoutes } from "./discord/interactions.js";
+import { DiscordLayout } from "./discord/layout.js";
 import { startNotifier } from "./discord/notifier.js";
 import { adminDiscordRoutes } from "./routes/admin-discord.js";
 
@@ -58,10 +59,11 @@ export async function buildApp({ config, db, sql, fetchImpl, logger = true, jobs
   await app.register(gameRoutes, { config, db, bus });
   // Discord: slash commands arrive over HTTPS; the bot posts results back.
   const bot = new DiscordBot(config.DISCORD_BOT_TOKEN, config.DISCORD_CLIENT_ID, fetchImpl);
-  await app.register(adminRoutes, { config, db, jobs, bot });
-  await app.register(adminGameRoutes, { db, bus, rng, config });
+  const layout = new DiscordLayout(db, bot, config);
+  await app.register(adminRoutes, { config, db, jobs, layout });
+  await app.register(adminGameRoutes, { db, bus, rng, config, layout });
   await app.register(discordRoutes, { config, db, bus, bot, rng });
-  await app.register(adminDiscordRoutes, { config, bot });
+  await app.register(adminDiscordRoutes, { config, bot, layout });
   const stopNotifier = startNotifier({ db, bus, bot, config, log: app.log });
   app.addHook("onClose", async () => stopNotifier());
 

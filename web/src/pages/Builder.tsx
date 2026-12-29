@@ -39,9 +39,10 @@ export function Builder() {
     async (fn: () => Promise<unknown>, done?: string) => {
       setError(null);
       try {
-        await fn();
+        const r = (await fn()) as { discordError?: string | null } | undefined;
         await reload();
-        if (done) setInfo(done);
+        if (r?.discordError) setError(`Saved, but in Discord: ${r.discordError}`);
+        else if (done) setInfo(done);
       } catch (e) {
         setError(e instanceof ApiError ? e.message : String(e));
       }
@@ -238,7 +239,7 @@ function TerritoryFieldsForm({
         <input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required maxLength={80} autoFocus />
       </label>
       <label>
-        Region
+        Continent
         <select value={f.regionId ?? ""} onChange={(e) => setF({ ...f, regionId: e.target.value || null })}>
           <option value="">None</option>
           {board.regions.map((r) => (
@@ -384,7 +385,8 @@ function RegionsPanel({ board, act }: { board: Board; act: (fn: () => Promise<un
   if (!board.map) return null;
   return (
     <div className="panel">
-      <h3>Regions</h3>
+      <h3>Continents</h3>
+      <p className="hint">Groups of map regions (e.g. Misthalin). Each continent is a Discord category holding its regions' channels.</p>
       <ul className="list">
         {board.regions.map((r) => (
           <li key={r.id}>
@@ -394,11 +396,18 @@ function RegionsPanel({ board, act }: { board: Board; act: (fn: () => Promise<un
               onChange={(e) => act(() => api.patch(`/api/admin/regions/${r.id}`, { color: e.target.value }))}
               aria-label={`${r.name} colour`}
             />
-            <span className="grow">{r.name}</span>
+            <input
+              className="grow"
+              defaultValue={r.name}
+              key={r.name}
+              maxLength={80}
+              onBlur={(e) => e.target.value.trim() && e.target.value !== r.name && act(() => api.patch(`/api/admin/regions/${r.id}`, { name: e.target.value }), "Continent renamed (its Discord category too).")}
+              aria-label={`${r.name} name`}
+            />
             <span className="muted">{board.territories.filter((t) => t.regionId === r.id).length}</span>
             <button
               className="btn-icon"
-              onClick={() => confirm(`Delete region ${r.name}? Its territories stay, without a region.`) && act(() => api.del(`/api/admin/regions/${r.id}`))}
+              onClick={() => confirm(`Delete continent ${r.name}? Its regions stay, without a continent; their channels move to the default category.`) && act(() => api.del(`/api/admin/regions/${r.id}`))}
               aria-label={`Delete ${r.name}`}
             >
               ×
@@ -416,8 +425,8 @@ function RegionsPanel({ board, act }: { board: Board; act: (fn: () => Promise<un
           });
         }}
       >
-        <input type="color" value={color} onChange={(e) => setColor(e.target.value)} aria-label="New region colour" />
-        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="New region" required maxLength={80} />
+        <input type="color" value={color} onChange={(e) => setColor(e.target.value)} aria-label="New continent colour" />
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="New continent" required maxLength={80} />
         <button className="btn btn-ghost" type="submit">
           Add
         </button>
@@ -504,7 +513,7 @@ function Summary({ board }: { board: Board }) {
     <div className="panel">
       <h3>Board</h3>
       <p className="muted">
-        {board.territories.length} territories · {board.links.length} links · {board.regions.length} regions
+        {board.territories.length} territories · {board.links.length} links · {board.regions.length} continents
       </p>
       {isolated.length > 0 && (
         <p className="warn">

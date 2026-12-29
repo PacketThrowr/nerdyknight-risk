@@ -25,9 +25,10 @@ export function Settings() {
     setError(null);
     setSaved(null);
     try {
-      await fn();
+      const r = (await fn()) as { discordError?: string | null } | undefined;
       await reload();
-      setSaved(done);
+      if (r?.discordError) setError(`Saved, but in Discord: ${r.discordError}`);
+      else setSaved(done);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
     }
@@ -121,7 +122,10 @@ export function Settings() {
             </select>
           </label>
         </div>
-        <p className="hint">Each team's role and own channel are set in Manage teams; each map region's channel in the Map builder.</p>
+        <p className="hint">
+          Team roles and channels are set up in Manage teams; region channels in the Map builder (each in its continent's category). Team chat and voice are seen
+          only by that team and staff; region channels only by team roles and staff. Changing the staff role updates them all.
+        </p>
         <div className="actions">
           <button
             type="button"
@@ -139,6 +143,23 @@ export function Settings() {
             }}
           >
             Create a channel for every map region
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={async () => {
+              setError(null);
+              setSaved(null);
+              try {
+                const r = await api.post<{ problems: string[] }>("/api/admin/discord/sync");
+                if (r.problems.length) setError(`Synced, with problems: ${r.problems.join("; ")}`);
+                else setSaved("Discord is in step: every team's role and channels, every region channel in its continent, and who sees what.");
+              } catch (e) {
+                setError(e instanceof ApiError ? e.message : String(e));
+              }
+            }}
+          >
+            Sync Discord
           </button>
         </div>
 

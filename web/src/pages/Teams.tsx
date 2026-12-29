@@ -2,8 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type AdminTeam, type AdminUser, type DiscordStatus } from "../api";
 import { GODS, GodIcon, type God } from "../gods";
 
-// Admins: teams (name, god, colour), their Discord roles and channels.
-// Adding a team creates both. A player's team is the team role they have.
+// Admins: teams (name, god, colour) and their Discord role, text and voice
+// channels (team role and staff only). Adding a team creates them; renaming
+// it renames them. A player's team is the team role they have.
 export function Teams() {
   const [teams, setTeams] = useState<AdminTeam[]>([]);
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -33,10 +34,9 @@ export function Teams() {
     setError(null);
     setInfo(null);
     try {
-      const r = (await fn()) as { channelError?: string | null; roleError?: string | null } | undefined;
+      const r = (await fn()) as { discordError?: string | null } | undefined;
       await reload();
-      const problems = [r?.roleError && `the Discord role: ${r.roleError}`, r?.channelError && `the Discord channel: ${r.channelError}`].filter(Boolean);
-      if (problems.length) setError(`Saved, but ${problems.join("; ")}`);
+      if (r?.discordError) setError(`Saved, but in Discord: ${r.discordError}`);
       else if (done) setInfo(done);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -44,6 +44,7 @@ export function Teams() {
   };
 
   const channelName = (id: string | null) => discord?.channels.find((c) => c.id === id)?.name;
+  const voiceName = (id: string | null) => discord?.voiceChannels?.find((c) => c.id === id)?.name;
   const roles = discord?.roles ?? [];
   const players = users.filter((u) => !u.isAdmin || u.teamId);
 
@@ -62,7 +63,7 @@ export function Teams() {
             const r = await api.post<AdminTeam>("/api/admin/teams", { name, god, color });
             setName("");
             return r;
-          }, `Team created, with its Discord role and channel.`);
+          }, `Team created, with its Discord role, chat and voice channel.`);
           setBusy(false);
         }}
       >
@@ -101,7 +102,7 @@ export function Teams() {
         </label>
         <div className="actions">
           <button className="btn btn-primary" type="submit" disabled={busy}>
-            {busy ? "Creating…" : "Create team, role and channel"}
+            {busy ? "Creating…" : "Create team, role and channels"}
           </button>
         </div>
         <p className="hint">
@@ -122,7 +123,7 @@ export function Teams() {
                 <th>Team</th>
                 <th>Colour</th>
                 <th>Discord role</th>
-                <th>Team channel</th>
+                <th>Team channels</th>
                 <th />
               </tr>
             </thead>
@@ -142,13 +143,7 @@ export function Teams() {
                     </span>
                   </td>
                   <td>
-                    <input
-                      defaultValue={t.name}
-                      key={t.name}
-                      maxLength={80}
-                      onBlur={(e) => e.target.value.trim() && e.target.value !== t.name && act(() => api.patch(`/api/admin/teams/${t.id}`, { name: e.target.value }), "Renamed (the channel too).")}
-                      aria-label={`${t.name} name`}
-                    />
+                    <TeamName team={t} onRename={(name) => act(() => api.patch(`/api/admin/teams/${t.id}`, { name }), `Renamed to ${name}: its role and channels too.`)} />
                   </td>
                   <td>
                     <input type="color" value={t.color} onChange={(e) => act(() => api.patch(`/api/admin/teams/${t.id}`, { color: e.target.value }))} aria-label={`${t.name} colour`} />
@@ -168,27 +163,26 @@ export function Teams() {
                           </option>
                         ))}
                       </select>
-                      {!t.discordRoleId && (
-                        <button className="btn btn-ghost btn-sm" onClick={() => act(() => api.post(`/api/admin/teams/${t.id}/role`), "Role created.")}>
-                          Create role
-                        </button>
-                      )}
                     </div>
                   </td>
                   <td>
-                    {t.discordChannelId ? (
-                      <span className="muted">#{channelName(t.discordChannelId) ?? t.discordChannelId}</span>
-                    ) : (
-                      <button className="btn btn-ghost btn-sm" onClick={() => act(() => api.post(`/api/admin/teams/${t.id}/channel`), "Channel created.")}>
-                        Create channel
-                      </button>
-                    )}
+                    <div className="muted small">
+                      {t.discordChannelId ? `#${channelName(t.discordChannelId) ?? t.discordChannelId}` : "no chat channel"} ·{" "}
+                      {t.discordVoiceChannelId ? `🔊 ${voiceName(t.discordVoiceChannelId) ?? t.name}` : "no voice channel"}
+                    </div>
+                    <button
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => act(() => api.post(`/api/admin/teams/${t.id}/discord`), "Set up in Discord: role, chat and voice, and who sees them.")}
+                      title="Recreate anything missing (e.g. deleted in Discord) and fix names and access"
+                    >
+                      {t.discordRoleId && t.discordChannelId && t.discordVoiceChannelId ? "Fix in Discord" : "Set up in Discord"}
+                    </button>
                   </td>
                   <td>
                     <button
                       className="btn-icon"
                       onClick={() =>
-                        confirm(`Delete team ${t.name}? Its players become teamless and its territories unclaimed. Its Discord channel stays (delete it in Discord if you want).`) &&
+                        confirm(`Delete team ${t.name}? Its players become teamless and its territories unclaimed. Its Discord role and channels stay (delete them in Discord if you want).`) &&
                         act(() => api.del(`/api/admin/teams/${t.id}`))
                       }
                       aria-label={`Delete ${t.name}`}
@@ -242,5 +236,45 @@ export function Teams() {
         )}
       </div>
     </div>
+  );
+}
+
+// A team's name, with an explicit rename (its Discord role and channels follow).
+function TeamName({ team, onRename }: { team: AdminTeam; onRename: (name: string) => Promise<void> }) {
+  const [editing, setEditing] = useState(false);
+  const [name, setName] = useState(team.name);
+  if (!editing)
+    return (
+      <span className="inline-form">
+        <strong>{team.name}</strong>
+        <button
+          className="btn btn-ghost btn-sm"
+          onClick={() => {
+            setName(team.name);
+            setEditing(true);
+          }}
+          aria-label={`Rename ${team.name}`}
+        >
+          Rename
+        </button>
+      </span>
+    );
+  return (
+    <form
+      className="inline-form"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (name.trim() && name.trim() !== team.name) await onRename(name.trim());
+        setEditing(false);
+      }}
+    >
+      <input value={name} onChange={(e) => setName(e.target.value)} maxLength={80} autoFocus aria-label={`New name for ${team.name}`} />
+      <button className="btn btn-primary btn-sm" type="submit">
+        Save
+      </button>
+      <button className="btn btn-ghost btn-sm" type="button" onClick={() => setEditing(false)}>
+        Cancel
+      </button>
+    </form>
   );
 }

@@ -64,6 +64,13 @@
       "when": 1798561368104,
       "tag": "0008_task_groups_by_territory",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798563618017,
+      "tag": "0009_continents_and_voice",
+      "breakpoints": true
     }
   ]
 }

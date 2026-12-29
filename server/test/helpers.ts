@@ -60,7 +60,15 @@ export interface FakeDiscord {
   nextRoleId?: number;
   replies: { token: string; body: Record<string, unknown>; files?: SentFile[] }[];
   commands: unknown[] | null;
-  channels: { id: string; name: string; type: number; parent_id: string | null; position: number; topic?: string }[];
+  channels: {
+    id: string;
+    name: string;
+    type: number;
+    parent_id: string | null;
+    position: number;
+    topic?: string;
+    permission_overwrites?: { id: string; type: number; allow: string; deny: string }[];
+  }[];
   canManageChannels?: boolean;
   nextChannelId?: number;
   attachments: Map<string, Buffer>;
@@ -130,7 +138,7 @@ export function fakeDiscord(state: FakeDiscord | { user: FakeDiscordUser; tokenO
       if (s.canManageChannels === false) return json(403, { message: "Missing Permissions" });
       s.nextChannelId = (s.nextChannelId ?? 0) + 1;
       const id = String(600000000000000000n + BigInt(s.nextChannelId));
-      s.channels.push({ id, name: body.name, type: body.type, parent_id: body.parent_id ?? null, position: s.channels.length, topic: body.topic });
+      s.channels.push({ id, name: body.name, type: body.type, parent_id: body.parent_id ?? null, position: s.channels.length, topic: body.topic, permission_overwrites: body.permission_overwrites ?? [] });
       return json(201, { id, name: body.name, parent_id: body.parent_id ?? null });
     }
     const chan = /\/channels\/(\d+)$/.exec(url);

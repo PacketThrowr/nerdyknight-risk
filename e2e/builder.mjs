@@ -26,8 +26,8 @@ await page.reload();
 await page.waitForSelector(".toolbar");
 log("admin nav:", await page.locator(".nav a").allInnerTexts());
 
-// Region.
-await page.fill('input[placeholder="New region"]', "Misthalin");
+// A continent.
+await page.fill('input[placeholder="New continent"]', "Misthalin");
 await page.click('form.inline-form button:has-text("Add")');
 await page.waitForSelector("text=Misthalin");
 
@@ -80,9 +80,19 @@ await page.goto(BASE + "/#/manage-teams");
 await page.fill('input[placeholder^="e.g."]', "Red Knights");
 await page.click('button.god-choice:has-text("Zamorak")');
 log("colour from god:", await page.locator('.color-field input[type="color"]').inputValue());
-await page.click('button:has-text("Create team, role and channel")');
-await page.waitForSelector('.table input[aria-label="Red Knights name"]');
+await page.click('button:has-text("Create team, role and channels")');
+await page.waitForSelector('button[aria-label="Rename Red Knights"]');
 log("channel notice:", (await page.locator(".notice").first().innerText()).slice(0, 90));
+// Rename it, then back (its role and channels would follow; no bot here).
+await page.click('button[aria-label="Rename Red Knights"]');
+await page.fill('input[aria-label="New name for Red Knights"]', "Red Horde");
+await page.click('.table button:has-text("Save")');
+await page.waitForSelector('button[aria-label="Rename Red Horde"]');
+log("renamed:", (await api("/api/admin/teams")).map((t) => t.name));
+await page.click('button[aria-label="Rename Red Horde"]');
+await page.fill('input[aria-label="New name for Red Horde"]', "Red Knights");
+await page.click('.table button:has-text("Save")');
+await page.waitForSelector('button[aria-label="Rename Red Knights"]');
 await page.selectOption('select[aria-label="Knight Player\'s team"]', { label: "Red Knights" });
 await page.waitForTimeout(500);
 log("team members:", (await (await fetch(BASE + "/api/board")).json()).teams.map((t) => `${t.name}:${t.god}:${t.members}`));

@@ -140,9 +140,9 @@ export interface AdminTeam {
   color: string;
   god: string;
   discordChannelId: string | null;
+  discordVoiceChannelId: string | null;
   discordRoleId: string | null;
-  channelError?: string | null;
-  roleError?: string | null;
+  discordError?: string | null;
 }
 
 export interface DiscordStatus {
@@ -155,6 +155,7 @@ export interface DiscordStatus {
   guild: { id: string; name: string } | null;
   channels: { id: string; name: string; category: string | null }[];
   roles: { id: string; name: string; color: string | null }[];
+  voiceChannels?: { id: string; name: string }[];
   error: string | null;
 }
 

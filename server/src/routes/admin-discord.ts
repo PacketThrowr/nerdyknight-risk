@@ -2,9 +2,10 @@ import type { FastifyInstance } from "fastify";
 import type { Config } from "../config.js";
 import { COMMANDS } from "../discord/interactions.js";
 import { DiscordApiError, inviteUrl, type DiscordBot } from "../discord/rest.js";
+import type { DiscordLayout } from "../discord/layout.js";
 import { requireAdmin } from "./guards.js";
 
-export async function adminDiscordRoutes(app: FastifyInstance, { config, bot }: { config: Config; bot: DiscordBot }) {
+export async function adminDiscordRoutes(app: FastifyInstance, { config, bot, layout }: { config: Config; bot: DiscordBot; layout: DiscordLayout }) {
   app.addHook("preHandler", requireAdmin);
 
   // Everything the Discord section of Settings shows: is the bot set up,
@@ -20,6 +21,7 @@ export async function adminDiscordRoutes(app: FastifyInstance, { config, bot }: 
       guild: null as { id: string; name: string } | null,
       channels: [] as { id: string; name: string; category: string | null }[],
       roles: [] as { id: string; name: string; color: string | null }[],
+      voiceChannels: [] as { id: string; name: string }[],
       error: null as string | null,
     };
     if (!bot.configured) return { ...out, error: "DISCORD_BOT_TOKEN isn't set on the server." };
@@ -28,6 +30,7 @@ export async function adminDiscordRoutes(app: FastifyInstance, { config, bot }: 
       if (config.DISCORD_GUILD_ID) {
         out.guild = await bot.guild(config.DISCORD_GUILD_ID);
         out.channels = await bot.textChannels(config.DISCORD_GUILD_ID);
+        out.voiceChannels = await bot.voiceChannels(config.DISCORD_GUILD_ID);
         // Roles to pick from (not @everyone, not bots' own roles), highest first.
         out.roles = (await bot.roles(config.DISCORD_GUILD_ID))
           .filter((r) => r.id !== config.DISCORD_GUILD_ID && !r.managed)
@@ -54,4 +57,8 @@ export async function adminDiscordRoutes(app: FastifyInstance, { config, bot }: 
       return reply.code(502).send({ error: err instanceof Error ? err.message : String(err) });
     }
   });
+
+  // Bring Discord in line with the site: every team's role and channels,
+  // every region channel in its continent's category, who sees what.
+  app.post("/api/admin/discord/sync", async () => ({ problems: await layout.syncAll() }));
 }
