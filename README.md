@@ -46,7 +46,7 @@ docker run --rm -u $(id -u):$(id -g) -e HOME=/tmp -v "$PWD":/app -w /app/server 
 
 ## Deployment
 
-Runs with Docker Compose on docker-host-01: the app, Postgres 18 and a nightly `pg_dump`. The stack is in the `iac` repo at `docker/nerdyknight-risk/`, with secrets in a `.env` next to it on the host only (template: `.env.example`).
+Runs with Docker Compose on dmz-host (10.1.40.40): the app, Postgres 18 and a nightly `pg_dump`. The stack is in the `iac` repo at `docker/nerdyknight-risk/` and is copied to `/appdata/nerdyknight-risk/` on the host, with secrets in a `.env` beside it there only (template: `.env.example`).
 
 ## Configuration
 
