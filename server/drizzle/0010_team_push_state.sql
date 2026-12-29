@@ -1,0 +1,1 @@
+ALTER TABLE "teams" ADD COLUMN "discord_dirty" boolean DEFAULT true NOT NULL;

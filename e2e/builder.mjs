@@ -80,9 +80,9 @@ await page.goto(BASE + "/#/manage-teams");
 await page.fill('input[placeholder^="e.g."]', "Red Knights");
 await page.click('button.god-choice:has-text("Zamorak")');
 log("colour from god:", await page.locator('.color-field input[type="color"]').inputValue());
-await page.click('button:has-text("Create team, role and channels")');
+await page.click('form button:has-text("Create team")');
 await page.waitForSelector('button[aria-label="Rename Red Knights"]');
-log("channel notice:", (await page.locator(".notice").first().innerText()).slice(0, 90));
+log("created notice:", (await page.locator(".notice").first().innerText()).slice(0, 90), "| push panel:", (await page.locator(".push-panel").innerText()).replace(/\s+/g, " ").slice(0, 160));
 // Rename it, then back (its role and channels would follow; no bot here).
 await page.click('button[aria-label="Rename Red Knights"]');
 await page.fill('input[aria-label="New name for Red Knights"]', "Red Horde");

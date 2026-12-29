@@ -3,9 +3,16 @@ import type { Config } from "../config.js";
 import { COMMANDS } from "../discord/interactions.js";
 import { DiscordApiError, inviteUrl, type DiscordBot } from "../discord/rest.js";
 import type { DiscordLayout } from "../discord/layout.js";
+import { asc, eq } from "drizzle-orm";
+import type { Db } from "../db/client.js";
+import { teams } from "../db/schema.js";
+import { getDiscordState } from "../game/settings.js";
 import { requireAdmin } from "./guards.js";
 
-export async function adminDiscordRoutes(app: FastifyInstance, { config, bot, layout }: { config: Config; bot: DiscordBot; layout: DiscordLayout }) {
+export async function adminDiscordRoutes(
+  app: FastifyInstance,
+  { config, db, bot, layout }: { config: Config; db: Db; bot: DiscordBot; layout: DiscordLayout },
+) {
   app.addHook("preHandler", requireAdmin);
 
   // Everything the Discord section of Settings shows: is the bot set up,
@@ -58,7 +65,16 @@ export async function adminDiscordRoutes(app: FastifyInstance, { config, bot, la
     }
   });
 
-  // Bring Discord in line with the site: every team's role and channels,
-  // every region channel in its continent's category, who sees what.
-  app.post("/api/admin/discord/sync", async () => ({ problems: await layout.syncAll() }));
+  // What the next push will do: teams new or changed since the last push,
+  // and whether region channel access needs updating (a team was deleted).
+  app.get("/api/admin/discord/pending", async () => {
+    const rows = await db.select({ id: teams.id, name: teams.name, roleId: teams.discordRoleId }).from(teams).where(eq(teams.discordDirty, true)).orderBy(asc(teams.name));
+    const state = await getDiscordState(db);
+    return { teams: rows.map((t) => ({ id: t.id, name: t.name, isNew: !t.roleId })), regionsDirty: state.regionsDirty, lastPushAt: state.lastPushAt };
+  });
+
+  // Push everything to Discord at once: every team's role, chat and voice
+  // channel, every region channel in its continent's category, who sees what.
+  // Safe to repeat; it also recreates anything deleted in Discord.
+  app.post("/api/admin/discord/push", async () => ({ problems: await layout.syncAll() }));
 }

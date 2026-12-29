@@ -14,6 +14,7 @@ import { activeMap } from "./board.js";
 import { GOD_IDS, GODS } from "../game/gods.js";
 import type { DiscordBot } from "../discord/rest.js";
 import type { DiscordLayout } from "../discord/layout.js";
+import { getDiscordState, putDiscordState } from "../game/settings.js";
 import { requireAdmin } from "./guards.js";
 
 const uuid = z.string().uuid();
@@ -330,14 +331,13 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
   // Teams with their Discord channels (the public board leaves channels out).
   app.get("/api/admin/teams", async () =>
     db
-      .select({ id: teams.id, name: teams.name, color: teams.color, god: teams.god, discordChannelId: teams.discordChannelId, discordVoiceChannelId: teams.discordVoiceChannelId, discordRoleId: teams.discordRoleId })
+      .select({ id: teams.id, name: teams.name, color: teams.color, god: teams.god, discordChannelId: teams.discordChannelId, discordVoiceChannelId: teams.discordVoiceChannelId, discordRoleId: teams.discordRoleId, discordDirty: teams.discordDirty })
       .from(teams)
       .orderBy(asc(teams.name)),
   );
 
-  // Creating a team also sets it up in Discord: its role, and its text and
-  // voice channels (team role and staff only). If Discord refuses, the team
-  // is still created and `discordError` says why.
+  // Teams are made and edited on the site only; "Push to Discord" then sets
+  // them all up there at once (role, chat and voice channels, who sees what).
   app.post("/api/admin/teams", async (req, reply) => {
     const body = parse(teamBody, req.body, reply);
     if (!body) return;
@@ -352,14 +352,12 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
       return bad(reply, "That channel is already another team's.", 409);
     }
     if (!row) return bad(reply, "A team with that name already exists.", 409);
-    const discordError = await layout.setUpTeam(row.id);
-    return reply.code(201).send({ ...(await teamRow(row.id)), discordError });
+    return reply.code(201).send(row);
   });
 
-  const teamRow = async (id: string) => (await db.select().from(teams).where(eq(teams.id, id)))[0]!;
 
-  // Renaming a team renames its role and channels; a new colour recolours
-  // the role; a different role or channel is set up like the old one.
+  // Renaming a team renames its role and channels at the next push; a new
+  // colour recolours the role; a different role or channel is set up like the old one.
   app.patch<{ Params: { id: string } }>("/api/admin/teams/:id", async (req, reply) => {
     const body = parse(teamBody.partial(), req.body, reply);
     if (!body) return;
@@ -377,8 +375,8 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
       return bad(reply, constraint.includes("channel") ? "That channel is already another team's." : "A team with that name already exists.", 409);
     }
     const changed = (["name", "god", "color", "discordRoleId", "discordChannelId"] as const).some((k) => row![k] !== before[k]);
-    const discordError = changed ? await layout.setUpTeam(row!.id) : null;
-    return { ...(await teamRow(row!.id)), discordError };
+    if (changed) [row] = await db.update(teams).set({ discordDirty: true }).where(eq(teams.id, row!.id)).returning();
+    return row;
   });
 
   async function roleTaken(roleId: string, teamId: string | null) {
@@ -386,23 +384,14 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
     return !!t && t.id !== teamId;
   }
 
-  // Set a team up in Discord again: recreate whatever is missing (e.g.
-  // deleted in Discord), fix names and who sees what.
-  app.post<{ Params: { id: string } }>("/api/admin/teams/:id/discord", async (req, reply) => {
-    if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
-    const [team] = await db.select().from(teams).where(eq(teams.id, req.params.id));
-    if (!team) return bad(reply, "not_found", 404);
-    const discordError = await layout.setUpTeam(team.id);
-    return { ...(await teamRow(team.id)), discordError };
-  });
-
   // Deleting a team leaves its Discord role and channels (delete them in
-  // Discord if you want), but its role loses the region channels.
+  // Discord if you want); its role loses the region channels at the next push.
   app.delete<{ Params: { id: string } }>("/api/admin/teams/:id", async (req, reply) => {
     if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
     const [row] = await db.delete(teams).where(eq(teams.id, req.params.id)).returning();
     if (!row) return bad(reply, "not_found", 404);
-    return { ok: true, discordError: await layout.regionPermissions() };
+    if (row.discordRoleId) await putDiscordState(db, { ...(await getDiscordState(db)), regionsDirty: true });
+    return { ok: true };
   });
 
   // Put a player on a team (moves them if they're on another), or take them off.

@@ -88,6 +88,8 @@ export const teams = pgTable("teams", {
   discordChannelId: text("discord_channel_id").unique(),
   discordVoiceChannelId: text("discord_voice_channel_id").unique(),
   discordRoleId: text("discord_role_id"),
+  // Changed on the site since the last push to Discord (or never pushed).
+  discordDirty: boolean("discord_dirty").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

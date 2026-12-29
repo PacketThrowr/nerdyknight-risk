@@ -151,15 +151,15 @@ export function Settings() {
               setError(null);
               setSaved(null);
               try {
-                const r = await api.post<{ problems: string[] }>("/api/admin/discord/sync");
-                if (r.problems.length) setError(`Synced, with problems: ${r.problems.join("; ")}`);
+                const r = await api.post<{ problems: string[] }>("/api/admin/discord/push");
+                if (r.problems.length) setError(`Pushed, with problems: ${r.problems.join("; ")}`);
                 else setSaved("Discord is in step: every team's role and channels, every region channel in its continent, and who sees what.");
               } catch (e) {
                 setError(e instanceof ApiError ? e.message : String(e));
               }
             }}
           >
-            Sync Discord
+            Push to Discord
           </button>
         </div>
 

@@ -90,6 +90,26 @@ export async function putClock(db: DbLike, value: GameClock) {
     .onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: new Date() } });
 }
 
+// Team changes are pushed to Discord in one go; deleting a team leaves the
+// region channels' access to update at the next push.
+const DISCORD_STATE = "discord_state";
+export interface DiscordState {
+  regionsDirty: boolean;
+  lastPushAt: string | null;
+}
+
+export async function getDiscordState(db: DbLike): Promise<DiscordState> {
+  const row = (await db.select().from(settings).where(eq(settings.key, DISCORD_STATE)).limit(1))[0];
+  return { regionsDirty: false, lastPushAt: null, ...((row?.value ?? {}) as Partial<DiscordState>) };
+}
+
+export async function putDiscordState(db: DbLike, value: DiscordState) {
+  await db
+    .insert(settings)
+    .values({ key: DISCORD_STATE, value })
+    .onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: new Date() } });
+}
+
 function deepMerge<T>(base: T, over: Partial<T>): T {
   if (typeof base !== "object" || base === null || Array.isArray(base)) return (over ?? base) as T;
   const out = { ...base } as Record<string, unknown>;

@@ -63,7 +63,7 @@ export async function buildApp({ config, db, sql, fetchImpl, logger = true, jobs
   await app.register(adminRoutes, { config, db, jobs, layout });
   await app.register(adminGameRoutes, { db, bus, rng, config, layout });
   await app.register(discordRoutes, { config, db, bus, bot, rng });
-  await app.register(adminDiscordRoutes, { config, bot, layout });
+  await app.register(adminDiscordRoutes, { config, db, bot, layout });
   const stopNotifier = startNotifier({ db, bus, bot, config, log: app.log });
   app.addHook("onClose", async () => stopNotifier());
 

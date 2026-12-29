@@ -3,7 +3,7 @@ import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
 import { maps, regions, teams, territories } from "../db/schema.js";
 import { GODS, type God } from "../game/gods.js";
-import { getSettings, putSettings } from "../game/settings.js";
+import { getDiscordState, getSettings, putDiscordState, putSettings } from "../game/settings.js";
 import { DiscordApiError, type DiscordBot, type Overwrite } from "./rest.js";
 
 // How the game looks in Discord, kept in step with the site:
@@ -189,7 +189,7 @@ export class DiscordLayout {
   // A team's role, text and voice channels: made if missing, else brought in
   // line (names, colour, category, who sees them). Every region channel is
   // then updated for the team's role. Returns what went wrong, if anything.
-  async setUpTeam(teamId: string): Promise<string | null> {
+  async setUpTeam(teamId: string, opts: { regions?: boolean } = {}): Promise<string | null> {
     const problems: string[] = [];
     const step = async (what: string, fn: () => Promise<void>) => {
       try {
@@ -241,8 +241,11 @@ export class DiscordLayout {
         if (id !== team!.discordVoiceChannelId) await this.db.update(teams).set({ discordVoiceChannelId: id }).where(eq(teams.id, teamId));
       });
     }
-    const regionProblem = await this.regionPermissions();
-    if (regionProblem) problems.push(regionProblem);
+    if (!problems.length) await this.db.update(teams).set({ discordDirty: false }).where(eq(teams.id, teamId));
+    if (opts.regions !== false) {
+      const regionProblem = await this.regionPermissions();
+      if (regionProblem) problems.push(regionProblem);
+    }
     return problems.length ? problems.join("; ") : null;
   }
 
@@ -316,17 +319,20 @@ export class DiscordLayout {
 
   // --------------------------------------------------------------- all
 
-  // Everything in line: every team, every region channel. Returns the problems.
+  // Push everything to Discord in one go: every team's role and channels,
+  // every region channel (category, name, who sees it). Returns the problems.
   async syncAll(): Promise<string[]> {
     const problems: string[] = [];
-    for (const t of await this.db.select().from(teams)) {
-      const p = await this.setUpTeam(t.id);
+    for (const t of await this.db.select().from(teams).orderBy(teams.name)) {
+      const p = await this.setUpTeam(t.id, { regions: false });
       if (p) problems.push(`${t.name}: ${p}`);
     }
     for (const t of await this.activeRegions()) {
       const p = await this.setUpRegion(t.id);
       if (p) problems.push(p);
     }
+    const state = await getDiscordState(this.db);
+    await putDiscordState(this.db, { regionsDirty: problems.length > 0 && state.regionsDirty, lastPushAt: new Date().toISOString() });
     return [...new Set(problems)];
   }
 }

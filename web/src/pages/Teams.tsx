@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, type AdminTeam, type AdminUser, type DiscordStatus } from "../api";
+import { api, ApiError, type AdminTeam, type AdminUser, type DiscordPending, type DiscordStatus } from "../api";
 import { GODS, GodIcon, type God } from "../gods";
 
-// Admins: teams (name, god, colour) and their Discord role, text and voice
-// channels (team role and staff only). Adding a team creates them; renaming
-// it renames them. A player's team is the team role they have.
+// Admins: teams (name, god, colour). Make and edit them all here, then
+// "Push to Discord" sets them all up there at once: each team's role, chat
+// and voice channel (team role and staff only). A player's team is the team
+// role they have.
 export function Teams() {
   const [teams, setTeams] = useState<AdminTeam[]>([]);
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -15,12 +16,15 @@ export function Teams() {
   const [god, setGod] = useState<God>("guthix");
   const [color, setColor] = useState(GODS[0]!.color);
   const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<DiscordPending | null>(null);
+  const [pushing, setPushing] = useState(false);
 
   const reload = useCallback(async () => {
     const [t, u, d] = await Promise.all([
       api.get<AdminTeam[]>("/api/admin/teams"),
       api.get<AdminUser[]>("/api/admin/users"),
       api.get<DiscordStatus>("/api/admin/discord").catch(() => null),
+      api.get<DiscordPending>("/api/admin/discord/pending").then(setPending, () => setPending(null)),
     ]);
     setTeams(t);
     setUsers(u);
@@ -54,6 +58,26 @@ export function Teams() {
       {error && <div className="notice">{error}</div>}
       {info && <div className="notice notice-ok">{info}</div>}
 
+      <PushPanel
+        pending={pending}
+        pushing={pushing}
+        onPush={async () => {
+          setPushing(true);
+          setError(null);
+          setInfo(null);
+          try {
+            const r = await api.post<{ problems: string[] }>("/api/admin/discord/push");
+            await reload();
+            if (r.problems.length) setError(`Pushed, with problems: ${r.problems.join("; ")}`);
+            else setInfo("Pushed to Discord: every team's role, chat and voice channel, and every region channel, with who sees what.");
+          } catch (e) {
+            setError(e instanceof ApiError ? e.message : String(e));
+          } finally {
+            setPushing(false);
+          }
+        }}
+      />
+
       <form
         className="panel form"
         onSubmit={async (e) => {
@@ -63,7 +87,7 @@ export function Teams() {
             const r = await api.post<AdminTeam>("/api/admin/teams", { name, god, color });
             setName("");
             return r;
-          }, `Team created, with its Discord role, chat and voice channel.`);
+          }, `Team created. Push to Discord when your teams are ready.`);
           setBusy(false);
         }}
       >
@@ -102,12 +126,12 @@ export function Teams() {
         </label>
         <div className="actions">
           <button className="btn btn-primary" type="submit" disabled={busy}>
-            {busy ? "Creating…" : "Create team, role and channels"}
+            {busy ? "Creating…" : "Create team"}
           </button>
         </div>
         <p className="hint">
-          The bot creates a Discord role for the team (give it to the team's players: that's how the bot knows their team) and a private-to-set-up channel in the
-          "NerdyKnights Risk" category for the team's own chat and news (like losing a region). Claims happen in the shared region channels.
+          Nothing happens in Discord until you push. Then each team gets a role (give it to the team's players: that's how the bot knows their team), and a
+          chat and a voice channel in the "NerdyKnights Risk — Teams" category that only the team and staff can see. Claims happen in the shared region channels.
         </p>
       </form>
 
@@ -143,7 +167,7 @@ export function Teams() {
                     </span>
                   </td>
                   <td>
-                    <TeamName team={t} onRename={(name) => act(() => api.patch(`/api/admin/teams/${t.id}`, { name }), `Renamed to ${name}: its role and channels too.`)} />
+                    <TeamName team={t} onRename={(name) => act(() => api.patch(`/api/admin/teams/${t.id}`, { name }), `Renamed to ${name}. Push to Discord to rename its role and channels.`)} />
                   </td>
                   <td>
                     <input type="color" value={t.color} onChange={(e) => act(() => api.patch(`/api/admin/teams/${t.id}`, { color: e.target.value }))} aria-label={`${t.name} colour`} />
@@ -170,13 +194,7 @@ export function Teams() {
                       {t.discordChannelId ? `#${channelName(t.discordChannelId) ?? t.discordChannelId}` : "no chat channel"} ·{" "}
                       {t.discordVoiceChannelId ? `🔊 ${voiceName(t.discordVoiceChannelId) ?? t.name}` : "no voice channel"}
                     </div>
-                    <button
-                      className="btn btn-ghost btn-sm"
-                      onClick={() => act(() => api.post(`/api/admin/teams/${t.id}/discord`), "Set up in Discord: role, chat and voice, and who sees them.")}
-                      title="Recreate anything missing (e.g. deleted in Discord) and fix names and access"
-                    >
-                      {t.discordRoleId && t.discordChannelId && t.discordVoiceChannelId ? "Fix in Discord" : "Set up in Discord"}
-                    </button>
+                    {t.discordDirty && <span className="badge badge-pending">{t.discordRoleId ? "changes not pushed" : "not in Discord yet"}</span>}
                   </td>
                   <td>
                     <button
@@ -276,5 +294,32 @@ function TeamName({ team, onRename }: { team: AdminTeam; onRename: (name: string
         Cancel
       </button>
     </form>
+  );
+}
+
+// What the next push will do, and the button.
+function PushPanel({ pending, pushing, onPush }: { pending: DiscordPending | null; pushing: boolean; onPush: () => void }) {
+  const fresh = pending?.teams.filter((t) => t.isNew) ?? [];
+  const changed = pending?.teams.filter((t) => !t.isNew) ?? [];
+  const nothing = !!pending && !pending.teams.length && !pending.regionsDirty;
+  return (
+    <div className={`panel push-panel${nothing ? "" : " push-waiting"}`}>
+      <div className="panel-head">
+        <h3>Discord</h3>
+        <button className="btn btn-primary" onClick={onPush} disabled={pushing}>
+          {pushing ? "Pushing…" : "Push to Discord"}
+        </button>
+      </div>
+      {!pending ? null : nothing ? (
+        <p className="muted small">Everything is in Discord{pending.lastPushAt ? ` (last push ${new Date(pending.lastPushAt).toLocaleString()})` : ""}. Pushing again repairs anything changed by hand in Discord.</p>
+      ) : (
+        <ul className="small push-list">
+          {fresh.length > 0 && <li>New: {fresh.map((t) => t.name).join(", ")} (a role, chat and voice channel each)</li>}
+          {changed.length > 0 && <li>Changed: {changed.map((t) => t.name).join(", ")} (renamed or recoloured in Discord)</li>}
+          {pending.regionsDirty && <li>A deleted team's role loses the region channels</li>}
+          <li>Every region channel is opened to the current team roles</li>
+        </ul>
+      )}
+    </div>
   );
 }

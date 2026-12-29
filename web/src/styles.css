@@ -249,3 +249,8 @@ code { background: #222733; padding: 1px 5px; border-radius: 4px; }
 .terr-list details > .task-groups, .terr-list details > p { margin-top: 6px; }
 .attack-line { animation: attack-dash 1s linear infinite; stroke-dasharray: 12 8; }
 @keyframes attack-dash { to { stroke-dashoffset: -20; } }
+
+/* Teams: push to Discord */
+.push-panel .panel-head { display: flex; justify-content: space-between; align-items: center; }
+.push-waiting { border-color: #f0c36d; }
+.push-list { margin: 6px 0 0; padding-left: 18px; }

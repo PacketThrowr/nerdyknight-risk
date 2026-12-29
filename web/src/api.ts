@@ -142,7 +142,14 @@ export interface AdminTeam {
   discordChannelId: string | null;
   discordVoiceChannelId: string | null;
   discordRoleId: string | null;
+  discordDirty: boolean;
   discordError?: string | null;
+}
+
+export interface DiscordPending {
+  teams: { id: string; name: string; isNew: boolean }[];
+  regionsDirty: boolean;
+  lastPushAt: string | null;
 }
 
 export interface DiscordStatus {
