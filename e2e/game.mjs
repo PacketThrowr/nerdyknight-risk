@@ -193,6 +193,26 @@ await admin.waitForSelector("text=Regions dealt out");
 log("dealt:", (await admin.locator(".push-list li").allInnerTexts()).filter((x) => x.includes("touching")));
 await admin.screenshot({ path: `${OUT}/settings-deal.png` });
 
+// Zooming out stops at the whole map fitting the panel.
+await watcher.click('.detail button[aria-label="Close"]').catch(() => {});
+await watcher.reload();
+await watcher.waitForSelector("path.leaflet-interactive");
+await watcher.waitForTimeout(500);
+const mapBox = await watcher.locator(".map-canvas").boundingBox();
+const shapeWidth = () => watcher.locator("path.leaflet-interactive").first().evaluate((e) => e.getBoundingClientRect().width);
+const atFit = await shapeWidth();
+await watcher.mouse.move(mapBox.x + mapBox.width / 2, mapBox.y + mapBox.height / 2);
+for (let i = 0; i < 10; i++) {
+  await watcher.mouse.wheel(0, 400);
+  await watcher.waitForTimeout(120);
+}
+await watcher.waitForTimeout(500);
+const afterOut = await shapeWidth();
+await watcher.mouse.wheel(0, -400);
+await watcher.waitForTimeout(700);
+log(`zoom out limit: fitted ${Math.round(atFit)}px, after zooming out hard ${Math.round(afterOut)}px, zoomed in again ${Math.round(await shapeWidth())}px`);
+await watcher.screenshot({ path: `${OUT}/public-zoomed-out.png` });
+
 // Settings: event dates, hidden points, time notices.
 await admin.goto(BASE + "/#/settings");
 await admin.waitForSelector('input[aria-label="Event start"]');

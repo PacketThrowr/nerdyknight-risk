@@ -81,9 +81,20 @@ export function BoardMap(props: BoardMapProps) {
     return [Math.round(p.x), Math.round(p.y)];
   };
 
+  // Zooming out stops where the whole map just fits the panel (recomputed
+  // whenever the panel changes size).
+  const limitZoomOut = (map: L.Map) => {
+    if (!fitRef.current) return;
+    const size = map.getSize();
+    if (!size.x || !size.y) return;
+    const fit = map.getBoundsZoom(fitRef.current, false);
+    map.setMinZoom(fit);
+    if (map.getZoom() < fit) map.setZoom(fit, { animate: false });
+  };
+
   // Create the Leaflet map once.
   useEffect(() => {
-    const map = L.map(el.current!, { crs: L.CRS.Simple, zoomSnap: 0.25, attributionControl: false, minZoom: -2 });
+    const map = L.map(el.current!, { crs: L.CRS.Simple, zoomSnap: 0.25, attributionControl: false, minZoom: -8, maxBoundsViscosity: 1 });
     map.setView([0, 0], 0);
     shapes.current.addTo(map);
     lines.current.addTo(map);
@@ -102,6 +113,7 @@ export function BoardMap(props: BoardMapProps) {
     el.current!.addEventListener("wheel", touched, { passive: true });
     const resize = new ResizeObserver(() => {
       map.invalidateSize({ pan: true, animate: false });
+      limitZoomOut(map);
       if (!touchedRef.current && fitRef.current) map.fitBounds(fitRef.current, { animate: false });
     });
     resize.observe(el.current!);
@@ -124,7 +136,7 @@ export function BoardMap(props: BoardMapProps) {
     if (!m || m.status !== "ready" || tilesRef.current) return;
     const bounds = L.latLngBounds(map.unproject([0, m.height], m.maxZoom), map.unproject([m.width, 0], m.maxZoom));
     const layer = L.tileLayer(m.tileUrl, {
-      minZoom: -2,
+      minZoom: -8,
       maxZoom: m.maxZoom + 2,
       maxNativeZoom: m.maxZoom,
       minNativeZoom: 0,
@@ -135,9 +147,10 @@ export function BoardMap(props: BoardMapProps) {
     }).addTo(map);
     tilesRef.current = { id: m.id, layer };
     map.setMaxZoom(m.maxZoom + 2);
-    map.setMaxBounds(bounds.pad(0.25));
+    map.setMaxBounds(bounds.pad(0.05));
     fitRef.current = bounds;
     touchedRef.current = false;
+    limitZoomOut(map);
     map.fitBounds(bounds, { animate: false });
   }, [board.map?.id, board.map?.status]);
 
