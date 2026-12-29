@@ -145,12 +145,22 @@ export const teamMembers = pgTable(
   (t) => [index("team_members_team_idx").on(t.teamId)],
 );
 
+// A group of tasks players see together, e.g. "Corrupted Gauntlet". Linked
+// to a region, its tasks only damage territories in that region; without a
+// region they count anywhere.
+export const taskGroups = pgTable("task_groups", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  name: text("name").notNull().unique(),
+  regionId: uuid("region_id").references(() => regions.id, { onDelete: "set null" }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 // Something a player does in OSRS (a drop, a kill count, a quest...) and the
 // damage it deals when approved, as dice: "1d6", "2d4+1", "3".
 export const tasks = pgTable("tasks", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull(),
-  category: text("category"),
+  groupId: uuid("group_id").references(() => taskGroups.id, { onDelete: "set null" }),
   damage: text("damage").notNull(),
   notes: text("notes"),
   isActive: boolean("is_active").notNull().default(true),

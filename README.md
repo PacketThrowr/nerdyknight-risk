@@ -48,7 +48,7 @@ Nothing needs installing locally except Docker:
 4. **Link neighbours:** click a territory, then each of its neighbours. Clicking an existing neighbour unlinks it. A territory without links can't be attacked.
 5. **Select:** click a territory to rename it, change its region or HP, reshape it ("Edit shape"), or remove links.
 6. **Teams:** create teams and pick each player's team (players appear after their first login).
-7. **Tasks:** list the tasks and their damage dice (`1d6`, `2d4+1`, `3`).
+7. **Manage tasks:** make task groups (e.g. "Corrupted Gauntlet"), each optionally tied to a map region, then add the tasks with their damage dice (`1d6`, `2d4+1`, `3`) and group. Tasks in a group with a region only damage territories in that region; others count anywhere.
 
 ### Setting up Discord (once)
 
@@ -70,6 +70,7 @@ Nothing needs installing locally except Docker:
 ### Rules in detail
 
 - Damage is the task's dice roll; only the HP actually left counts for damage points (no overkill points).
+- A task whose group is tied to a region only damages territories in that region (still only ones next to the team's land); `/submit` only offers those targets and approval checks it. Deleting the region makes the group count anywhere; deleting a group makes its tasks ungrouped.
 - A capture sets the territory's owner to the attacking team and its HP to its base HP (or max HP, a setting).
 - Regeneration and holding points are applied in whole intervals by a ticker every minute; missed minutes (restarts) catch up, paused time doesn't.
 - Every change is in the event log (the public feed), and every point is in the points ledger, so totals can be traced.

@@ -103,7 +103,7 @@ await teamsPage.screenshot({ path: `${OUT}/teams-public.png` });
 const tasksPage = await page(null);
 await tasksPage.goto(BASE + "/#/tasks");
 await tasksPage.waitForSelector("td.dice");
-log("public Tasks:", (await tasksPage.locator("td.dice").allInnerTexts()));
+log("public Tasks:", (await tasksPage.locator(".panel-head").allInnerTexts()).map((x) => x.replace(/\s+/g, " ")), await tasksPage.locator("td.dice").allInnerTexts());
 
 log("page errors:", errors.length ? errors : "none");
 await browser.close();

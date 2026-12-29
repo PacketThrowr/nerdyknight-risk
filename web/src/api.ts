@@ -87,7 +87,7 @@ export interface AdminUser {
 export interface Task {
   id: string;
   name: string;
-  category: string | null;
+  groupId: string | null;
   damage: string;
   notes: string | null;
   isActive: boolean;
@@ -116,9 +116,17 @@ export interface SubmissionResult {
 export interface PublicTask {
   id: string;
   name: string;
-  category: string | null;
   damage: string;
   notes: string | null;
+  group: { id: string; name: string } | null;
+  region: { id: string; name: string } | null;
+}
+
+export interface TaskGroup {
+  id: string;
+  name: string;
+  regionId: string | null;
+  regionName: string | null;
 }
 
 export interface AdminTeam {
@@ -153,7 +161,7 @@ export interface AdminSubmission {
   result: SubmissionResult | null;
   player: { id: string; name: string; avatar: string | null };
   team: TeamRef;
-  task: { id: string; name: string; damage: string };
+  task: { id: string; name: string; damage: string; groupId: string | null };
   territory: { id: string; name: string; currentHp: number; maxHp: number; ownerTeamId: string | null } | null;
   reviewerName: string | null;
   screenshotUrl: string | null;

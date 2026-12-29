@@ -88,10 +88,14 @@ await page.waitForTimeout(500);
 log("team members:", (await (await fetch(BASE + "/api/board")).json()).teams.map((t) => `${t.name}:${t.god}:${t.members}`));
 await page.screenshot({ path: `${OUT}/teams.png` });
 
-// 4. Tasks: a good one and a bad one.
+// 4. Tasks: a group tied to the Misthalin region, a task in it, and a bad one.
 await page.goto(BASE + "/#/manage-tasks");
+await page.fill('input[placeholder^="New group"]', "Slayer");
+await page.selectOption('select[aria-label="New group region"]', { label: "Counts in Misthalin" });
+await page.click('button:has-text("Add group")');
+await page.waitForSelector('input[aria-label="Slayer name"]');
 await page.fill('input[placeholder^="Task"]', "Abyssal whip drop");
-await page.fill('input[placeholder="Category"]', "Slayer");
+await page.selectOption('select[aria-label="Group"]', { label: "Slayer" });
 await page.fill('input[placeholder="Damage"]', " 2D6 + 1 ");
 await page.click('button:has-text("Add task")');
 await page.waitForSelector("text=Abyssal whip drop");
@@ -100,7 +104,8 @@ await page.fill('input[placeholder="Damage"]', "lots");
 await page.click('button:has-text("Add task")');
 await page.waitForSelector(".notice", { timeout: 5000 });
 log("task error shown:", await page.locator(".notice").innerText());
-log("tasks:", (await api("/api/admin/tasks")).map((t) => `${t.name}=${t.damage}`));
+log("groups:", (await api("/api/admin/task-groups")).map((g) => `${g.name}→${g.regionName}`), "| tasks:", (await api("/api/admin/tasks")).map((t) => `${t.name}=${t.damage}`));
+await page.screenshot({ path: `${OUT}/tasks.png` });
 
 // 5. Public map now shows territories and the team legend.
 await page.goto(BASE + "/");

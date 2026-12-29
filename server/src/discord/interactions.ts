@@ -1,8 +1,8 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { and, asc, eq, ilike, inArray } from "drizzle-orm";
+import { and, asc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
-import { regions, tasks, teams, territories } from "../db/schema.js";
+import { regions, taskGroups, tasks, teams, territories } from "../db/schema.js";
 import type { LiveBus } from "../game/bus.js";
 import { GameError, standings, validTargetIds } from "../game/engine.js";
 import { getSettings } from "../game/settings.js";
@@ -104,16 +104,24 @@ export async function discordRoutes(
     const q = String(focused?.value ?? "").trim();
     let choices: { name: string; value: string }[] = [];
     if (focused?.name === "task") {
+      const like = q ? `%${q.replace(/[%_]/g, "")}%` : undefined;
       const rows = await db
-        .select({ id: tasks.id, name: tasks.name, damage: tasks.damage, category: tasks.category })
+        .select({ id: tasks.id, name: tasks.name, damage: tasks.damage, group: taskGroups.name, region: regions.name })
         .from(tasks)
-        .where(and(eq(tasks.isActive, true), q ? ilike(tasks.name, `%${q.replace(/[%_]/g, "")}%`) : undefined))
+        .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
+        .leftJoin(regions, eq(regions.id, taskGroups.regionId))
+        .where(and(eq(tasks.isActive, true), like ? or(ilike(tasks.name, like), ilike(taskGroups.name, like)) : undefined))
         .orderBy(asc(tasks.name))
         .limit(25);
-      choices = rows.map((t) => ({ name: `${t.name} (${t.damage})${t.category ? ` · ${t.category}` : ""}`.slice(0, 100), value: t.id }));
+      choices = rows.map((t) => ({
+        name: `${t.name} (${t.damage})${t.group ? ` · ${t.group}` : ""}${t.region ? ` → ${t.region}` : ""}`.slice(0, 100),
+        value: t.id,
+      }));
     } else if (focused?.name === "target") {
+      // Once the task is chosen, only targets it counts against (its region).
       const team = await teamForChannel(db, i.channel_id);
-      const ids = team ? await validTargetIds(db, team.id) : [];
+      const taskId = String(opt(i, "task")?.value ?? "");
+      const ids = team ? await validTargetIds(db, team.id, /^[0-9a-f-]{36}$/i.test(taskId) ? taskId : undefined) : [];
       if (ids.length) {
         const rows = await db.select().from(territories).where(inArray(territories.id, ids)).orderBy(asc(territories.name));
         choices = rows
@@ -195,9 +203,23 @@ export async function discordRoutes(
   }
 
   async function tasksReply() {
-    const rows = await db.select().from(tasks).where(eq(tasks.isActive, true)).orderBy(asc(tasks.category), asc(tasks.name));
+    const rows = await db
+      .select({ name: tasks.name, damage: tasks.damage, group: taskGroups.name, region: regions.name })
+      .from(tasks)
+      .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
+      .leftJoin(regions, eq(regions.id, taskGroups.regionId))
+      .where(eq(tasks.isActive, true))
+      .orderBy(sql`${taskGroups.name} nulls last`, asc(tasks.name));
     if (!rows.length) return ephemeral("No tasks yet.");
-    const lines = rows.slice(0, 40).map((t) => `**${t.name}** — ${t.damage}${t.category ? ` · ${t.category}` : ""}`);
+    const lines: string[] = [];
+    let current: string | null | undefined;
+    for (const t of rows.slice(0, 40)) {
+      if (t.group !== current) {
+        current = t.group;
+        lines.push(t.group ? `__${t.group}__${t.region ? ` (counts in ${t.region})` : ""}` : "__Other__ (count anywhere)");
+      }
+      lines.push(`• **${t.name}** — ${t.damage}`);
+    }
     const more = rows.length > 40 ? `\n…and ${rows.length - 40} more on the website.` : "";
     return ephemeral(`📜 Tasks (damage dice):\n${lines.join("\n")}${more}\n${config.PUBLIC_URL}/#/tasks`);
   }

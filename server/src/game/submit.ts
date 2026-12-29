@@ -7,7 +7,7 @@ import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
 import { events, submissions, tasks, teamMembers, teams, territories, users } from "../db/schema.js";
 import type { LiveBus } from "./bus.js";
-import { GameError, publish, validTargetIds } from "./engine.js";
+import { GameError, publish, targetProblem } from "./engine.js";
 import { getSettings } from "./settings.js";
 
 export const MAX_SCREENSHOT_BYTES = 10 * 1024 * 1024;
@@ -54,8 +54,10 @@ export async function createSubmission(
   if (!team) throw new GameError("That team doesn't exist any more.");
   const [task] = await db.select().from(tasks).where(and(eq(tasks.id, input.taskId), eq(tasks.isActive, true)));
   if (!task) throw new GameError("That task isn't available. Pick one from the list.");
-  if (!(await validTargetIds(db, team.id)).includes(input.territoryId))
-    throw new GameError("Your team can't attack that territory: pick one from the list (next to land you hold).");
+  const [targetRow] = await db.select().from(territories).where(eq(territories.id, input.territoryId));
+  if (!targetRow) throw new GameError("That territory doesn't exist. Pick one from the list.");
+  const problem = await targetProblem(db, team.id, task.id, targetRow);
+  if (problem) throw new GameError(problem.replace("this team holds", "your team holds"));
   if (input.screenshot.length > MAX_SCREENSHOT_BYTES) throw new GameError("The screenshot is too large (limit 10 MB).");
 
   let format: string | undefined;

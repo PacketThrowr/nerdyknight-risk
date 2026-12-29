@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
-import { maps, regions, tasks, teamMembers, teams, territories, territoryLinks, users } from "../db/schema.js";
+import { maps, regions, taskGroups, tasks, teamMembers, teams, territories, territoryLinks, users } from "../db/schema.js";
 import { formatDice, parseDice } from "../game/dice.js";
 import { buildTiles, inspectImage, MapImageError } from "../maps/tiles.js";
 import { activeMap } from "./board.js";
@@ -38,7 +38,7 @@ const teamBody = z.object({
 });
 const taskBody = z.object({
   name: z.string().trim().min(1).max(120),
-  category: z.string().trim().max(60).nullable().optional(),
+  groupId: z.string().uuid().nullable().optional(),
   damage: z.string().trim().min(1).max(20),
   notes: z.string().trim().max(500).nullable().optional(),
   isActive: z.boolean().optional(),
@@ -375,7 +375,54 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, bot 
   });
 
   // ----------------------------------------------------------------- tasks
-  app.get("/api/admin/tasks", async () => db.select().from(tasks).orderBy(asc(tasks.category), asc(tasks.name)));
+  // ---------------------------------------------------------- task groups
+  const groupBody = z.object({ name: z.string().trim().min(1).max(80), regionId: uuid.nullable().optional() });
+
+  app.get("/api/admin/task-groups", async () =>
+    db
+      .select({ id: taskGroups.id, name: taskGroups.name, regionId: taskGroups.regionId, regionName: regions.name })
+      .from(taskGroups)
+      .leftJoin(regions, eq(regions.id, taskGroups.regionId))
+      .orderBy(asc(taskGroups.name)),
+  );
+
+  async function regionExists(id: string | null | undefined) {
+    return !id || !!(await db.select({ id: regions.id }).from(regions).where(eq(regions.id, id)))[0];
+  }
+
+  app.post("/api/admin/task-groups", async (req, reply) => {
+    const body = parse(groupBody, req.body, reply);
+    if (!body) return;
+    if (!(await regionExists(body.regionId))) return bad(reply, "regionId: no such region");
+    const [row] = await db.insert(taskGroups).values(body).onConflictDoNothing({ target: taskGroups.name }).returning();
+    return row ? reply.code(201).send(row) : bad(reply, "A group with that name already exists.", 409);
+  });
+
+  app.patch<{ Params: { id: string } }>("/api/admin/task-groups/:id", async (req, reply) => {
+    const body = parse(groupBody.partial(), req.body, reply);
+    if (!body) return;
+    if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
+    if (!(await regionExists(body.regionId))) return bad(reply, "regionId: no such region");
+    try {
+      const [row] = await db.update(taskGroups).set(body).where(eq(taskGroups.id, req.params.id)).returning();
+      return row ?? bad(reply, "not_found", 404);
+    } catch {
+      return bad(reply, "A group with that name already exists.", 409);
+    }
+  });
+
+  // Deleting a group keeps its tasks (they become ungrouped: usable anywhere).
+  app.delete<{ Params: { id: string } }>("/api/admin/task-groups/:id", async (req, reply) => {
+    if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
+    const [row] = await db.delete(taskGroups).where(eq(taskGroups.id, req.params.id)).returning();
+    return row ? { ok: true } : bad(reply, "not_found", 404);
+  });
+
+  async function groupExists(id: string | null | undefined) {
+    return !id || !!(await db.select({ id: taskGroups.id }).from(taskGroups).where(eq(taskGroups.id, id)))[0];
+  }
+
+  app.get("/api/admin/tasks", async () => db.select().from(tasks).orderBy(asc(tasks.name)));
 
   function normalizeDamage(raw: string | undefined, reply: FastifyReply): string | null | undefined {
     if (raw === undefined) return undefined;
@@ -392,6 +439,7 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, bot 
     if (!body) return;
     const damage = normalizeDamage(body.damage, reply);
     if (damage === null) return;
+    if (!(await groupExists(body.groupId))) return bad(reply, "groupId: no such group");
     const [row] = await db.insert(tasks).values({ ...body, damage: damage! }).returning();
     return reply.code(201).send(row);
   });
@@ -402,6 +450,7 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, bot 
     if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
     const damage = normalizeDamage(body.damage, reply);
     if (damage === null) return;
+    if (!(await groupExists(body.groupId))) return bad(reply, "groupId: no such group");
     const [row] = await db
       .update(tasks)
       .set({ ...body, ...(damage ? { damage } : {}) })

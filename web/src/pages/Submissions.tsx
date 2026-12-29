@@ -50,7 +50,7 @@ export function Submissions() {
       ) : (
         <div className="queue">
           {pending.map((s) => (
-            <Review key={s.id} s={s} targets={validTargets[s.team.id] ?? []} territoryName={territoryName} onZoom={setZoom} act={act} />
+            <Review key={s.id} s={s} targets={validTargets[s.id] ?? []} territoryName={territoryName} onZoom={setZoom} act={act} />
           ))}
         </div>
       )}
@@ -122,7 +122,7 @@ function Review(props: {
           <strong>{s.task.name}</strong> <span className="muted">({s.task.damage})</span>
         </p>
         {s.note && <p className="muted">“{s.note}”</p>}
-        {stale && <p className="warn">They chose {s.territory!.name}, which this team can no longer attack. Pick another target.</p>}
+        {stale && <p className="warn">They chose {s.territory!.name}, which this team can no longer attack with this task. Pick another target.</p>}
         <div className="inline-form">
           <select value={target} onChange={(e) => setTarget(e.target.value)} aria-label="Target">
             {targets.length === 0 && <option value="">No valid targets</option>}

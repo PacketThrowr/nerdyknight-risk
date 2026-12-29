@@ -1,6 +1,6 @@
 import { and, eq, isNotNull, lt, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { events, maps, points, submissions, tasks, teams, territories, territoryLinks, users, type SubmissionResult } from "../db/schema.js";
+import { events, maps, points, regions, submissions, taskGroups, tasks, teams, territories, territoryLinks, users, type SubmissionResult } from "../db/schema.js";
 import { formatDice, parseDice, roll } from "./dice.js";
 import { getClock, getSettings, putClock, putSettings, type GameSettings } from "./settings.js";
 import type { LiveBus } from "./bus.js";
@@ -29,9 +29,22 @@ export function publish(bus: LiveBus | undefined, written: (typeof events.$infer
 
 // ------------------------------------------------------------------ targets
 
+// The region a task counts in: its group's region, or null (anywhere).
+export async function taskRegion(db: DbOrTx, taskId: string): Promise<{ id: string; name: string } | null> {
+  const [row] = await db
+    .select({ id: regions.id, name: regions.name })
+    .from(tasks)
+    .innerJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
+    .innerJoin(regions, eq(regions.id, taskGroups.regionId))
+    .where(eq(tasks.id, taskId));
+  return row ?? null;
+}
+
 // Territories a team may attack: on the active map, not its own, and linked
-// to at least one territory it holds.
-export async function validTargetIds(db: DbOrTx, teamId: string): Promise<string[]> {
+// to at least one territory it holds. With a task whose group is tied to a
+// region, only territories in that region.
+export async function validTargetIds(db: DbOrTx, teamId: string, taskId?: string): Promise<string[]> {
+  const region = taskId ? await taskRegion(db, taskId) : null;
   const rows = await db.execute<{ id: string }>(sql`
     select distinct t.id
     from ${territories} t
@@ -40,8 +53,18 @@ export async function validTargetIds(db: DbOrTx, teamId: string): Promise<string
     join ${territories} mine on mine.id = case when l.a_id = t.id then l.b_id else l.a_id end
     where mine.owner_team_id = ${teamId}
       and t.owner_team_id is distinct from ${teamId}
+      ${region ? sql`and t.region_id = ${region.id}` : sql``}
   `);
   return rows.map((r) => r.id);
+}
+
+// Why a team can't attack a territory with a task, in words (null = it can).
+export async function targetProblem(db: DbOrTx, teamId: string, taskId: string, target: { id: string; name: string; ownerTeamId: string | null; regionId: string | null }) {
+  if (target.ownerTeamId === teamId) return `${target.name} already belongs to this team. Pick another target.`;
+  const region = await taskRegion(db, taskId);
+  if (region && target.regionId !== region.id) return `That task only counts against territories in ${region.name}, and ${target.name} isn't there. Pick a target in ${region.name}.`;
+  if (!(await validTargetIds(db, teamId, taskId)).includes(target.id)) return `${target.name} isn't next to any territory this team holds. Pick another target.`;
+  return null;
 }
 
 // ----------------------------------------------------------------- approval
@@ -60,13 +83,8 @@ export async function approveSubmission(
     if (!targetId) throw new GameError("Pick a territory to attack.");
     const [target] = await tx.select().from(territories).where(eq(territories.id, targetId)).for("update");
     if (!target) throw new GameError("That territory no longer exists.");
-    if (!(await validTargetIds(tx, sub.teamId)).includes(target.id)) {
-      throw new GameError(
-        target.ownerTeamId === sub.teamId
-          ? `${target.name} already belongs to this team. Pick another target.`
-          : `${target.name} isn't next to any territory this team holds. Pick another target.`,
-      );
-    }
+    const problem = await targetProblem(tx, sub.teamId, sub.taskId, target);
+    if (problem) throw new GameError(problem);
     const [task] = await tx.select().from(tasks).where(eq(tasks.id, sub.taskId));
     const dice = task && parseDice(task.damage);
     if (!task || !dice) throw new GameError("The task's damage dice are invalid.");

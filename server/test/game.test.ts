@@ -48,7 +48,8 @@ async function world(c: Ctx) {
   expect([red.discordChannelId, blue.discordChannelId]).toEqual([RED_CH, BLUE_CH]);
   expect((await inj("PATCH", `/api/admin/territories/${T.A!.id}/state`, { ownerTeamId: red.id })).statusCode).toBe(200);
   expect((await inj("PATCH", `/api/admin/territories/${T.D!.id}/state`, { ownerTeamId: blue.id })).statusCode).toBe(200);
-  const five = (await inj("POST", "/api/admin/tasks", { name: "Whip", damage: "5", category: "Slayer" })).json();
+  const slayer = (await inj("POST", "/api/admin/task-groups", { name: "Slayer" })).json();
+  const five = (await inj("POST", "/api/admin/tasks", { name: "Whip", damage: "5", groupId: slayer.id })).json();
   const big = (await inj("POST", "/api/admin/tasks", { name: "Pet", damage: "50" })).json();
   const dice = (await inj("POST", "/api/admin/tasks", { name: "Dice", damage: "2d6+1" })).json();
   return { T, red, blue, five, big, dice, inj };
@@ -117,7 +118,7 @@ test("commands only work in a team's channel; info commands answer there", async
   expect(targets.data.content).not.toMatch(/\*\*C\*\*/);
   const held = (await ctx.app.inject(signedInteraction(slash("territories", RED_CH)))).json();
   expect(held.data.content).toMatch(/holds 1:[\s\S]*\*\*A\*\* 10\/15 HP/);
-  expect((await ctx.app.inject(signedInteraction(slash("tasks", "500000000000000099")))).json().data.content).toMatch(/Whip\*\* — 5 · Slayer/);
+  expect((await ctx.app.inject(signedInteraction(slash("tasks", "500000000000000099")))).json().data.content).toMatch(/__Slayer__\n• \*\*Whip\*\* — 5[\s\S]*__Other__ \(count anywhere\)/);
   expect((await ctx.app.inject(signedInteraction(slash("standings", RED_CH)))).json().data.content).toMatch(/Standings:[\s\S]*Red/);
   expect((await ctx.app.inject(signedInteraction(slash("targets", BLUE_CH)))).json().data.content).toMatch(/can't attack anything/);
 });
@@ -130,6 +131,8 @@ test("autocomplete: tasks by name, and only the channel team's valid targets", a
   const tasks = (await ac(RED_CH, "task", "wh")).json();
   expect(tasks.type).toBe(8);
   expect(tasks.data.choices).toEqual([{ name: "Whip (5) · Slayer", value: expect.any(String) }]);
+  // Searching by group name finds its tasks too.
+  expect((await ac(RED_CH, "task", "slay")).json().data.choices.map((c: { name: string }) => c.name)).toEqual(["Whip (5) · Slayer"]);
   expect((await ac(RED_CH, "target", "")).json().data.choices).toEqual([{ name: "B — 10/15 HP (unclaimed)", value: T.B!.id }]);
   expect((await ac(BLUE_CH, "target", "")).json().data.choices).toEqual([]);
   expect((await ac("500000000000000099", "target", "")).json().data.choices).toEqual([]);
@@ -164,8 +167,8 @@ test("/submit: refuses bad targets, non-images and oversized files, with a reaso
   ctx = await setupWithUsers();
   const { T, five } = await world(ctx);
   await start(ctx);
-  expect((await submit(ctx, { taskId: five.id, territoryId: T.C!.id })).reply!.content).toMatch(/can't attack/);
-  expect((await submit(ctx, { taskId: five.id, territoryId: T.A!.id })).reply!.content).toMatch(/can't attack/);
+  expect((await submit(ctx, { taskId: five.id, territoryId: T.C!.id })).reply!.content).toMatch(/C isn't next to any territory your team holds/);
+  expect((await submit(ctx, { taskId: five.id, territoryId: T.A!.id })).reply!.content).toMatch(/A already belongs to this team/);
   expect((await submit(ctx, { taskId: five.id, territoryId: T.B!.id, file: Buffer.from("not an image") })).reply!.content).toMatch(/PNG, JPEG or WebP/);
   const big = await submit(ctx, { taskId: five.id, territoryId: T.B!.id, size: 20 * 1024 * 1024 });
   expect(big.immediate.data.content).toMatch(/too large/);
@@ -373,8 +376,9 @@ test("admin overrides: owner and HP, bounded, logged", async () => {
 test("public: tasks list and map credit", async () => {
   ctx = await setupWithUsers();
   await world(ctx);
-  // By category (uncategorised last), then name.
-  expect((await ctx.app.inject("/api/tasks")).json().map((t: { name: string }) => t.name)).toEqual(["Whip", "Dice", "Pet"]);
+  // Grouped first (by group name), ungrouped last.
+  const list = (await ctx.app.inject("/api/tasks")).json();
+  expect(list.map((t: { name: string; group: { name: string } | null }) => [t.name, t.group?.name ?? null])).toEqual([["Whip", "Slayer"], ["Dice", null], ["Pet", null]]);
   const id = (await board(ctx)).map.id;
   await ctx.app.inject({ method: "PATCH", url: `/api/admin/maps/${id}`, cookies: ctx.admin, payload: { credit: "Map: OSRS Wiki (CC BY-NC-SA 3.0) · © Jagex" } });
   expect((await board(ctx)).map.credit).toBe("Map: OSRS Wiki (CC BY-NC-SA 3.0) · © Jagex");
@@ -463,4 +467,92 @@ test("a deleted team category is replaced", async () => {
   const parent = ctx.discord.channels.find((c) => c.id === two.discordChannelId)!.parent_id;
   expect(parent).not.toBe(firstCat.id);
   expect(ctx.discord.channels.find((c) => c.id === parent)!.name).toBe("NerdyKnights Risk");
+});
+
+// ------------------------------------------------- task groups and regions
+
+// B is in Misthalin, C in Asgarnia; "Corrupted Gauntlet" tasks count only in Asgarnia.
+async function regionWorld(c: Ctx) {
+  const w = await world(c);
+  const { inj, T } = w;
+  const misthalin = (await inj("POST", "/api/admin/regions", { name: "Misthalin" })).json();
+  const asgarnia = (await inj("POST", "/api/admin/regions", { name: "Asgarnia" })).json();
+  await inj("PATCH", `/api/admin/territories/${T.B!.id}`, { regionId: misthalin.id });
+  await inj("PATCH", `/api/admin/territories/${T.C!.id}`, { regionId: asgarnia.id });
+  const cg = (await inj("POST", "/api/admin/task-groups", { name: "Corrupted Gauntlet", regionId: asgarnia.id })).json();
+  const seed = (await inj("POST", "/api/admin/tasks", { name: "Enhanced weapon seed", damage: "4", groupId: cg.id })).json();
+  return { ...w, misthalin, asgarnia, cg, seed };
+}
+
+const targetChoices = async (c: Ctx, taskId?: string) =>
+  (
+    await c.app.inject(
+      signedInteraction(
+        slash("submit", RED_CH, PLAYER, [...(taskId ? [{ name: "task", type: STRING, value: taskId }] : []), { name: "target", type: STRING, value: "", focused: true }], undefined, 4),
+      ),
+    )
+  ).json().data.choices.map((x: { name: string }) => x.name.split(" — ")[0]);
+
+test("a group's tasks only count against its region: autocomplete, /submit and approval all agree", async () => {
+  ctx = await setupWithUsers();
+  const { T, seed, big, five } = await regionWorld(ctx);
+  await start(ctx);
+
+  // Red holds A (no region), next to B (Misthalin). The Gauntlet seed counts only in Asgarnia: no targets yet.
+  expect(await targetChoices(ctx)).toEqual(["B"]);
+  expect(await targetChoices(ctx, five.id)).toEqual(["B"]); // Slayer has no region: anywhere
+  expect(await targetChoices(ctx, seed.id)).toEqual([]);
+  const refused = await submit(ctx, { taskId: seed.id, territoryId: T.B!.id });
+  expect(refused.reply!.content).toMatch(/only counts against territories in Asgarnia, and B isn't there/);
+
+  // Red takes B; now C (Asgarnia) borders Red's land.
+  await submit(ctx, { taskId: big.id, territoryId: T.B!.id });
+  await approve(ctx, (await queue(ctx)).submissions[0].id);
+  expect(await targetChoices(ctx, seed.id)).toEqual(["C"]);
+  const ok = await submit(ctx, { taskId: seed.id, territoryId: T.C!.id });
+  expect(ok.reply!.content).toMatch(/claims \*\*Enhanced weapon seed\*\* \(4\) against \*\*C\*\*/);
+  const q = await queue(ctx);
+  expect(q.validTargets[q.submissions[0].id]).toEqual([T.C!.id]);
+  expect((await approve(ctx, q.submissions[0].id)).json()).toMatchObject({ territoryId: T.C!.id, hpAfter: 6 });
+});
+
+test("approval refuses redirecting a region task outside its region", async () => {
+  ctx = await setupWithUsers();
+  const { T, seed, big, red, inj } = await regionWorld(ctx);
+  await start(ctx);
+  await submit(ctx, { taskId: big.id, territoryId: T.B!.id });
+  await approve(ctx, (await queue(ctx)).submissions[0].id); // Red holds A, B
+  await submit(ctx, { taskId: seed.id, territoryId: T.C!.id });
+  // An admin moves C to Misthalin before review: the seed no longer counts there.
+  await inj("PATCH", `/api/admin/territories/${T.C!.id}`, { regionId: (await inj("GET", "/api/board")).json().regions.find((r: { name: string }) => r.name === "Misthalin").id });
+  const res = await approve(ctx, (await queue(ctx)).submissions[0].id);
+  expect(res.statusCode).toBe(409);
+  expect(res.json().error).toMatch(/only counts against territories in Asgarnia/);
+  void red;
+});
+
+test("task groups: unique names, real regions; deleting a region or group frees the tasks", async () => {
+  ctx = await setupWithUsers();
+  const { T, seed, cg, asgarnia, inj } = await regionWorld(ctx);
+  expect((await inj("POST", "/api/admin/task-groups", { name: "Corrupted Gauntlet" })).statusCode).toBe(409);
+  expect((await inj("POST", "/api/admin/task-groups", { name: "X", regionId: "00000000-0000-0000-0000-000000000000" })).statusCode).toBe(400);
+  expect((await inj("POST", "/api/admin/tasks", { name: "Y", damage: "1", groupId: "00000000-0000-0000-0000-000000000000" })).statusCode).toBe(400);
+  expect((await ctx.app.inject({ url: "/api/admin/task-groups", cookies: ctx.nonAdmin })).statusCode).toBe(403);
+  const groups = (await inj("GET", "/api/admin/task-groups")).json();
+  expect(groups.find((g: { id: string }) => g.id === cg.id)).toMatchObject({ name: "Corrupted Gauntlet", regionName: "Asgarnia" });
+
+  // The public list shows where the seed counts.
+  const pub = (await ctx.app.inject("/api/tasks")).json().find((t: { id: string }) => t.id === seed.id);
+  expect(pub).toMatchObject({ group: { name: "Corrupted Gauntlet" }, region: { name: "Asgarnia" } });
+
+  // Deleting the region: the group stays, linked to nothing, so the seed counts anywhere.
+  await inj("DELETE", `/api/admin/regions/${asgarnia.id}`);
+  expect((await inj("GET", "/api/admin/task-groups")).json().find((g: { id: string }) => g.id === cg.id).regionId).toBeNull();
+  await start(ctx);
+  expect(await targetChoices(ctx, seed.id)).toEqual(["B"]);
+
+  // Deleting the group: the task stays, ungrouped.
+  await inj("DELETE", `/api/admin/task-groups/${cg.id}`);
+  expect((await inj("GET", "/api/admin/tasks")).json().find((t: { id: string }) => t.id === seed.id).groupId).toBeNull();
+  void T;
 });

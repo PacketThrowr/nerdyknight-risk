@@ -1,15 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, type Task } from "../api";
+import { api, ApiError, fetchBoard, type Region, type Task, type TaskGroup } from "../api";
 
-const EMPTY = { name: "", category: "", damage: "1d6", notes: "" };
-
-// What players can do in OSRS for damage, and how much damage each deals.
+// Admins: task groups (e.g. "Corrupted Gauntlet", each optionally tied to a
+// region: its tasks then only damage territories there) and the tasks.
 export function Tasks() {
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [groups, setGroups] = useState<TaskGroup[]>([]);
+  const [regions, setRegions] = useState<Region[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [draft, setDraft] = useState(EMPTY);
+  const [draft, setDraft] = useState({ name: "", groupId: "", damage: "1d6" });
+  const [newGroup, setNewGroup] = useState({ name: "", regionId: "" });
+  const [filter, setFilter] = useState<string>("all");
 
-  const reload = useCallback(async () => setTasks(await api.get<Task[]>("/api/admin/tasks")), []);
+  const reload = useCallback(async () => {
+    const [t, g, b] = await Promise.all([api.get<Task[]>("/api/admin/tasks"), api.get<TaskGroup[]>("/api/admin/task-groups"), fetchBoard()]);
+    setTasks(t);
+    setGroups(g);
+    setRegions(b.regions);
+  }, []);
   useEffect(() => {
     reload().catch((e) => setError(String(e.message ?? e)));
   }, [reload]);
@@ -26,62 +34,173 @@ export function Tasks() {
     }
   };
 
+  const count = (groupId: string | null) => tasks.filter((t) => t.groupId === groupId).length;
+  const shown = filter === "all" ? tasks : tasks.filter((t) => (filter === "none" ? !t.groupId : t.groupId === filter));
+
   return (
     <div className="page">
-      <h1>Tasks</h1>
+      <h1>Manage tasks</h1>
       <p className="hint">
-        Damage is dice: <code>1d6</code>, <code>2d4+1</code>, <code>3d8-2</code>, or a fixed number. When an admin approves a submission, the task's dice are rolled against
-        the territory being attacked.
+        Damage is dice: <code>1d6</code>, <code>2d4+1</code>, <code>3d8-2</code>, or a fixed number. Tasks in a group that has a region only damage territories in that
+        region; other tasks count anywhere (still only next to the team's land).
       </p>
       {error && <div className="notice">{error}</div>}
+
+      <div className="panel">
+        <h3>Task groups</h3>
+        {groups.length === 0 ? (
+          <p className="muted">No groups yet. Make one for each boss or activity, e.g. "Corrupted Gauntlet".</p>
+        ) : (
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Group</th>
+                <th>Counts in region</th>
+                <th>Tasks</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {groups.map((g) => (
+                <tr key={g.id}>
+                  <td>
+                    <input
+                      defaultValue={g.name}
+                      key={g.name}
+                      maxLength={80}
+                      onBlur={(e) => e.target.value.trim() && e.target.value !== g.name && act(() => api.patch(`/api/admin/task-groups/${g.id}`, { name: e.target.value }))}
+                      aria-label={`${g.name} name`}
+                    />
+                  </td>
+                  <td>
+                    <select value={g.regionId ?? ""} onChange={(e) => act(() => api.patch(`/api/admin/task-groups/${g.id}`, { regionId: e.target.value || null }))} aria-label={`${g.name} region`}>
+                      <option value="">Anywhere</option>
+                      {regions.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+                  <td className="muted">{count(g.id)}</td>
+                  <td>
+                    <button
+                      className="btn-icon"
+                      onClick={() => confirm(`Delete group ${g.name}? Its ${count(g.id)} tasks stay, ungrouped (counting anywhere).`) && act(() => api.del(`/api/admin/task-groups/${g.id}`))}
+                      aria-label={`Delete ${g.name}`}
+                    >
+                      ×
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <form
+          className="inline-form"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (await act(() => api.post("/api/admin/task-groups", { name: newGroup.name, regionId: newGroup.regionId || null }))) setNewGroup({ name: "", regionId: "" });
+          }}
+        >
+          <input value={newGroup.name} onChange={(e) => setNewGroup({ ...newGroup, name: e.target.value })} placeholder="New group (e.g. Corrupted Gauntlet)" required maxLength={80} className="grow" />
+          <select value={newGroup.regionId} onChange={(e) => setNewGroup({ ...newGroup, regionId: e.target.value })} aria-label="New group region">
+            <option value="">Counts anywhere</option>
+            {regions.map((r) => (
+              <option key={r.id} value={r.id}>
+                Counts in {r.name}
+              </option>
+            ))}
+          </select>
+          <button className="btn btn-ghost" type="submit">
+            Add group
+          </button>
+        </form>
+        {regions.length === 0 && <p className="hint">Regions come from the Map builder.</p>}
+      </div>
+
       <form
         className="panel inline-form wrap"
         onSubmit={async (e) => {
           e.preventDefault();
-          if (await act(() => api.post("/api/admin/tasks", { ...draft, category: draft.category || null, notes: draft.notes || null }))) setDraft(EMPTY);
+          if (await act(() => api.post("/api/admin/tasks", { name: draft.name, damage: draft.damage, groupId: draft.groupId || null }))) setDraft({ ...draft, name: "" });
         }}
       >
-        <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="Task (e.g. Abyssal whip drop)" required maxLength={120} className="grow" />
-        <input value={draft.category} onChange={(e) => setDraft({ ...draft, category: e.target.value })} placeholder="Category" maxLength={60} />
+        <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="Task (e.g. Enhanced weapon seed)" required maxLength={120} className="grow" />
+        <select value={draft.groupId} onChange={(e) => setDraft({ ...draft, groupId: e.target.value })} aria-label="Group">
+          <option value="">No group</option>
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </select>
         <input value={draft.damage} onChange={(e) => setDraft({ ...draft, damage: e.target.value })} placeholder="Damage" required maxLength={20} className="narrow" />
         <button className="btn btn-primary" type="submit">
           Add task
         </button>
       </form>
-      <table className="table panel">
-        <thead>
-          <tr>
-            <th>Task</th>
-            <th>Category</th>
-            <th>Damage</th>
-            <th>Active</th>
-            <th />
-          </tr>
-        </thead>
-        <tbody>
-          {tasks.map((t) => (
-            <TaskRow key={t.id} task={t} act={act} />
-          ))}
-          {tasks.length === 0 && (
+
+      <div className="panel">
+        <div className="panel-head">
+          <h3>Tasks</h3>
+          <select value={filter} onChange={(e) => setFilter(e.target.value)} aria-label="Show group">
+            <option value="all">All groups</option>
+            {groups.map((g) => (
+              <option key={g.id} value={g.id}>
+                {g.name}
+              </option>
+            ))}
+            <option value="none">No group</option>
+          </select>
+        </div>
+        <table className="table">
+          <thead>
             <tr>
-              <td colSpan={5} className="muted">
-                No tasks yet.
-              </td>
+              <th>Task</th>
+              <th>Group</th>
+              <th>Damage</th>
+              <th>Active</th>
+              <th />
             </tr>
-          )}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {shown.map((t) => (
+              <TaskRow key={t.id} task={t} groups={groups} act={act} />
+            ))}
+            {shown.length === 0 && (
+              <tr>
+                <td colSpan={5} className="muted">
+                  No tasks{filter !== "all" ? " in this group" : " yet"}.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
 
-function TaskRow({ task, act }: { task: Task; act: (fn: () => Promise<unknown>) => Promise<boolean> }) {
+function TaskRow({ task, groups, act }: { task: Task; groups: TaskGroup[]; act: (fn: () => Promise<unknown>) => Promise<boolean> }) {
   const [damage, setDamage] = useState(task.damage);
   useEffect(() => setDamage(task.damage), [task.damage]);
+  const region = groups.find((g) => g.id === task.groupId)?.regionName;
   return (
     <tr className={task.isActive ? "" : "row-off"}>
       <td>{task.name}</td>
-      <td className="muted">{task.category}</td>
+      <td>
+        <select value={task.groupId ?? ""} onChange={(e) => act(() => api.patch(`/api/admin/tasks/${task.id}`, { groupId: e.target.value || null }))} aria-label={`${task.name} group`}>
+          <option value="">No group</option>
+          {groups.map((g) => (
+            <option key={g.id} value={g.id}>
+              {g.name}
+            </option>
+          ))}
+        </select>
+        {region && <span className="muted"> → {region}</span>}
+      </td>
       <td>
         <input
           className="narrow"

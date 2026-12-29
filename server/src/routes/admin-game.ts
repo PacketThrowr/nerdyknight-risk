@@ -44,7 +44,7 @@ export async function adminGameRoutes(app: FastifyInstance, { db, bus, rng }: { 
         hasScreenshot: submissions.screenshot,
         player: { id: users.id, name: users.displayName, username: users.username, avatar: users.avatar },
         team: { id: teams.id, name: teams.name, color: teams.color },
-        task: { id: tasks.id, name: tasks.name, damage: tasks.damage },
+        task: { id: tasks.id, name: tasks.name, damage: tasks.damage, groupId: tasks.groupId },
         territory: { id: territories.id, name: territories.name, currentHp: territories.currentHp, maxHp: territories.maxHp, ownerTeamId: territories.ownerTeamId },
         reviewerName: reviewer.displayName,
       })
@@ -57,10 +57,10 @@ export async function adminGameRoutes(app: FastifyInstance, { db, bus, rng }: { 
       .where(status ? eq(submissions.status, status as "pending") : undefined)
       .orderBy(status === "pending" ? submissions.createdAt : desc(submissions.createdAt))
       .limit(200);
-    // Valid targets per team, so the reviewer can redirect an attack.
-    const teamIds = [...new Set(rows.filter((r) => r.status === "pending").map((r) => r.team.id))];
+    // Valid targets per pending submission (its team and its task's region),
+    // so the reviewer can redirect an attack.
     const targets: Record<string, string[]> = {};
-    for (const id of teamIds) targets[id] = await validTargetIds(db, id);
+    for (const r of rows.filter((x) => x.status === "pending")) targets[r.id] = await validTargetIds(db, r.team.id, r.task.id);
     return {
       submissions: rows.map(({ hasScreenshot, ...r }) => ({
         ...r,

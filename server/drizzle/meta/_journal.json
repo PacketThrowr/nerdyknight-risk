@@ -29,6 +29,20 @@
       "when": 1798514725680,
       "tag": "0003_gods",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798516512648,
+      "tag": "0004_task_groups",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798516513817,
+      "tag": "0005_drop_task_category",
+      "breakpoints": true
     }
   ]
 }

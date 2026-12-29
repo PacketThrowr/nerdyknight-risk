@@ -1,11 +1,11 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { asc, desc, eq, lt } from "drizzle-orm";
+import { asc, desc, eq, lt, sql } from "drizzle-orm";
 import { createReadStream } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
-import { events, submissions, tasks } from "../db/schema.js";
+import { events, regions, submissions, taskGroups, tasks } from "../db/schema.js";
 import type { LiveBus } from "../game/bus.js";
 import { SCREENSHOT_MIME, screenshotDir } from "../game/submit.js";
 
@@ -46,14 +46,30 @@ export async function gameRoutes(app: FastifyInstance, { config, db, bus }: { co
     });
   });
 
-  // Public: the active tasks and their damage.
-  app.get("/api/tasks", async () =>
-    db
-      .select({ id: tasks.id, name: tasks.name, category: tasks.category, damage: tasks.damage, notes: tasks.notes })
+  // Public: the active tasks, their damage, and the group and region they count in.
+  app.get("/api/tasks", async () => {
+    const rows = await db
+      .select({
+        id: tasks.id,
+        name: tasks.name,
+        damage: tasks.damage,
+        notes: tasks.notes,
+        groupId: taskGroups.id,
+        groupName: taskGroups.name,
+        regionId: regions.id,
+        regionName: regions.name,
+      })
       .from(tasks)
+      .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
+      .leftJoin(regions, eq(regions.id, taskGroups.regionId))
       .where(eq(tasks.isActive, true))
-      .orderBy(asc(tasks.category), asc(tasks.name)),
-  );
+      .orderBy(sql`${taskGroups.name} nulls last`, asc(tasks.name));
+    return rows.map(({ groupId, groupName, regionId, regionName, ...t }) => ({
+      ...t,
+      group: groupId ? { id: groupId, name: groupName! } : null,
+      region: regionId ? { id: regionId, name: regionName! } : null,
+    }));
+  });
 
   // Screenshots: admins only (players see theirs in Discord).
   app.get<{ Params: { id: string } }>("/api/submissions/:id/screenshot", async (req, reply) => {
