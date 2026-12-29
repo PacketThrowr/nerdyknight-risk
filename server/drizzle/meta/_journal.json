@@ -43,6 +43,13 @@
       "when": 1798516513817,
       "tag": "0005_drop_task_category",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798517350470,
+      "tag": "0006_applied_submissions",
+      "breakpoints": true
     }
   ]
 }

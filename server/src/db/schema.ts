@@ -190,12 +190,16 @@ export const submissions = pgTable(
     // Stored under DATA_DIR/screenshots; served only to the submitter and admins.
     screenshot: text("screenshot"),
     source: text("source", { enum: ["web", "discord"] }).notNull().default("web"),
-    status: text("status", { enum: ["pending", "approved", "rejected"] }).notNull().default("pending"),
+    // applied: rolled and on the board, waiting for an admin to confirm;
+    // confirmed; rejected (its effects reversed). pending/approved: older rows.
+    status: text("status", { enum: ["applied", "confirmed", "rejected", "pending", "approved"] }).notNull().default("applied"),
     reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "set null" }),
     reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
     rejectReason: text("reject_reason"),
-    // The roll on approval: { dice, rolls, total, hpBefore, hpAfter, captured, previousOwnerTeamId }.
+    // The roll and what it did (see SubmissionResult); used to reverse it.
     result: jsonb("result").$type<SubmissionResult>(),
+    // Set if a rejection couldn't fully reverse the roll (e.g. the territory changed hands since).
+    revertNote: text("revert_note"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("submissions_status_idx").on(t.status, t.createdAt), index("submissions_user_idx").on(t.userId)],
@@ -206,10 +210,16 @@ export interface SubmissionResult {
   rolls: number[];
   total: number;
   territoryId: string;
+  // attack: damage to someone else's (or unclaimed) territory; heal: the
+  // team's own territory, in the task's region.
+  kind: "attack" | "heal";
+  // HP actually taken off (attack) or added (heal); overkill and overheal don't count.
+  amount: number;
   hpBefore: number;
   hpAfter: number;
   captured: boolean;
   previousOwnerTeamId: string | null;
+  previousCapturedAt: string | null;
 }
 
 // Every point a team earns, and why: totals are sums, so each can be traced.
@@ -221,7 +231,7 @@ export const points = pgTable(
       .notNull()
       .references(() => teams.id, { onDelete: "cascade" }),
     amount: integer("amount").notNull(),
-    reason: text("reason", { enum: ["capture", "damage", "hold", "admin"] }).notNull(),
+    reason: text("reason", { enum: ["capture", "damage", "hold", "admin", "revert"] }).notNull(),
     territoryId: uuid("territory_id").references(() => territories.id, { onDelete: "set null" }),
     submissionId: uuid("submission_id").references(() => submissions.id, { onDelete: "set null" }),
     note: text("note"),

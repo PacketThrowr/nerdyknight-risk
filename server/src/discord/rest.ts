@@ -17,7 +17,7 @@ export interface Channel {
 }
 
 export interface MessagePayload {
-  content?: string;
+  content?: string | null;
   embeds?: Record<string, unknown>[];
   allowed_mentions?: { parse?: string[]; users?: string[] };
 }
@@ -99,9 +99,17 @@ export class DiscordBot {
     return this.call<{ id: string; name: string }[]>("PUT", `/applications/${this.applicationId}/guilds/${guildId}/commands`, commands);
   }
 
-  // Finish a deferred slash-command reply (uses the interaction token, not the bot token).
-  editOriginalResponse(interactionToken: string, payload: MessagePayload) {
-    return this.call("PATCH", `/webhooks/${this.applicationId}/${interactionToken}/messages/@original`, payload, false);
+  // Finish a deferred slash-command reply (uses the interaction token, not the
+  // bot token), optionally with files the embeds can show as attachment://name.
+  async editOriginalResponse(interactionToken: string, payload: MessagePayload & { attachments?: unknown[] }, files: { name: string; data: Buffer; type: string }[] = []) {
+    const path = `/webhooks/${this.applicationId}/${interactionToken}/messages/@original`;
+    if (!files.length) return this.call("PATCH", path, payload, false);
+    const form = new FormData();
+    form.append("payload_json", JSON.stringify({ ...payload, attachments: files.map((f, id) => ({ id, filename: f.name })) }));
+    files.forEach((f, i) => form.append(`files[${i}]`, new Blob([new Uint8Array(f.data)], { type: f.type }), f.name));
+    const res = await this.fetchImpl(`${API}${path}`, { method: "PATCH", body: form });
+    if (!res.ok) throw new DiscordApiError(`Discord PATCH ${path}: ${res.status} ${(await res.text()).slice(0, 200)}`, res.status);
+    return res.json();
   }
 
   async download(url: string, maxBytes: number): Promise<Buffer> {

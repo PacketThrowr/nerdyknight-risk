@@ -50,7 +50,7 @@ export interface FakeDiscord {
   tokenOk?: boolean;
   // What the bot did:
   messages: { channelId: string; body: Record<string, unknown> }[];
-  replies: { token: string; body: Record<string, unknown> }[];
+  replies: { token: string; body: Record<string, unknown>; files?: { name: string; type: string; size: number; data: Buffer }[] }[];
   commands: unknown[] | null;
   channels: { id: string; name: string; type: number; parent_id: string | null; position: number; topic?: string }[];
   canManageChannels?: boolean;
@@ -125,6 +125,16 @@ export function fakeDiscord(state: FakeDiscord | { user: FakeDiscordUser; tokenO
     }
     const hook = /\/webhooks\/\d+\/([^/]+)\/messages\/@original$/.exec(url);
     if (hook && method === "PATCH") {
+      // A reply with files comes as multipart: payload_json plus files[n].
+      if (init?.body instanceof FormData) {
+        const form = init.body;
+        const files: { name: string; type: string; size: number; data: Buffer }[] = [];
+        for (const [k, v] of form.entries()) {
+          if (k.startsWith("files[") && v instanceof Blob) files.push({ name: (v as File).name, type: v.type, size: v.size, data: Buffer.from(await v.arrayBuffer()) });
+        }
+        s.replies.push({ token: hook[1]!, body: JSON.parse(String(form.get("payload_json"))), files });
+        return json(200, {});
+      }
       s.replies.push({ token: hook[1]!, body });
       return json(200, {});
     }

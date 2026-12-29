@@ -1,8 +1,8 @@
 # NerdyKnights Risk
 
-A team territory-capture game for the NerdyKnights OSRS clan. Teams attack territories on a map. A player claims a drop or a completed task with `/submit` in their team's Discord channel, and an admin approves it on the site. The server then rolls the task's damage dice against the territory the player chose, and the bot posts the roll in the team's channel. At 0 HP the territory changes hands. Everything shows live on the public site.
+A team territory-capture game for the NerdyKnights OSRS clan. Teams attack territories on a map. A player claims a drop or a completed task with `/submit` in their team's Discord channel. The server rolls the task's dice at once and applies them to the territory the player chose, and the bot replies with a roll card: each die, the damage (or healing), the HP left, and whether the territory fell. At 0 HP the attacking team takes it. Admins then confirm each roll on the site, or deny it, which undoes it. Everything shows live on the public site.
 
-**Who uses what:** players use Discord only: their team channel for `/submit`, `/targets`, `/territories`, `/tasks` and `/standings`. The website is public and read-only for them (map, standings, feed, teams, tasks). Only admins log in to the site, to build the board, review submissions and set the rules.
+**Who uses what:** players use Discord only: their team channel for `/submit`, `/targets`, `/territories`, `/tasks` and `/standings`. The website is public and read-only for them (map, standings, feed, teams, tasks). Only admins log in to the site, to build the board, confirm or deny rolls and set the rules.
 
 ## Status
 
@@ -16,6 +16,9 @@ A team territory-capture game for the NerdyKnights OSRS clan. Teams attack terri
 ### Game rules (decided)
 
 - A team may only attack a territory **linked** to one it owns. Links are drawn in the map builder.
+- A task in a region's group damages only territories in that region, and **heals** the team's own territories there (up to max HP).
+- At 0 HP the attacker **takes the territory at half its base HP** (a setting: half, base or max).
+- Rolls apply **immediately**; an admin confirms them, and a denied roll is undone (HP, capture and points).
 - Captured territories **regain HP** over time. The rate and cap are set in the admin GUI.
 - **Points** (for holding territory, captures and so on) are set in the admin GUI.
 
@@ -56,22 +59,22 @@ Nothing needs installing locally except Docker:
 2. **Site → Settings → Discord bot:** use **Invite the bot** to add it to the server, then **Register slash commands**.
 3. **Developer Portal → General Information → Interactions Endpoint URL:** paste the URL shown in Settings (`https://<site>/api/discord/interactions`) and save; Discord checks it right away.
 4. **Manage teams:** create each team with a name and its god (Guthix, Saradomin, Zamorak, Armadyl, Bandos, Zaros or Seren; the colour starts as the god's). The bot creates the team's channel in a "NerdyKnights Risk" category and links it; renaming the team renames the channel. The bot needs **Manage Channels** for this (the invite link asks for it). Control who sees which channel with the category's and channels' permissions in Discord.
-5. **Settings → Discord channels:** optionally an announcements channel (captures, start/pause) and a review channel (new submissions, for admins).
+5. **Settings → Discord channels:** optionally an announcements channel (captures, start/pause) and a review channel (each roll as it's applied, with a link to confirm it, for admins).
 
 ### Running the game (admins)
 
 1. **Starting land:** in the Map builder, select each team's starting territory and set "Held by". A team can only attack territories linked to land it holds.
 2. **Settings:** set HP regeneration, points and the HP after a capture; add the map credit.
 3. **Start the game** in Settings. While paused, `/submit` is refused and nothing regenerates or earns holding points; resuming doesn't pay out the paused time.
-4. **Players** use `/submit` in their team channel: the task and target come from autocomplete lists (only valid targets), plus a screenshot. Posting in a team's channel puts them on that team.
-5. **Submissions** (site): check the screenshot, optionally redirect to another valid target, then **Approve & roll** or reject with a reason. The bot posts the roll and result in the team's channel; captures also go to the losing team and the announcements channel; rejections tell the player why.
-6. The public site updates live: map colours, standings, feed, and each team's land and targets.
+4. **Players** use `/submit` in their team channel: the task and target come from autocomplete lists (only valid targets; their own land in the task's region shows as "yours: heal"), plus a screenshot. Posting in a team's channel puts them on that team. The roll is applied straight away and the bot replies with the roll card.
+5. **Submissions** (site): each applied roll with the Discord user, team, territory, item, dice and HP before → after. Check the screenshot, then **Confirm**, or **Deny** with a reason: the damage or healing is reversed, a capture goes back to the previous owner, and the points are taken back. If the territory has changed hands since, its owner and HP are left alone (the points still go) and the row says so. The team's channel is told what was undone.
+6. The public site updates live. On the map, click a team's score to highlight its land and list its territories (with heal tasks) and what it can attack (with the tasks that count); click a territory to see who can attack it, from where, and which tasks damage or heal it.
 
 ### Rules in detail
 
 - Damage is the task's dice roll; only the HP actually left counts for damage points (no overkill points).
-- A task whose group is tied to a region only damages territories in that region (still only ones next to the team's land); `/submit` only offers those targets and approval checks it. Deleting the region makes the group count anywhere; deleting a group makes its tasks ungrouped.
-- A capture sets the territory's owner to the attacking team and its HP to its base HP (or max HP, a setting).
+- A task whose group is tied to a region only damages territories in that region (still only ones next to the team's land); `/submit` only offers those targets and checks them. The same tasks heal the team's own territories in that region, capped at max HP; healing earns no points. Tasks in no region attack anywhere but never heal. Deleting the region makes the group count anywhere; deleting a group makes its tasks ungrouped.
+- A capture sets the territory's owner to the attacking team and its HP to half its base HP, rounded up (or its base or max HP: a setting).
 - Regeneration and holding points are applied in whole intervals by a ticker every minute; missed minutes (restarts) catch up, paused time doesn't.
 - Every change is in the event log (the public feed), and every point is in the points ledger, so totals can be traced.
 

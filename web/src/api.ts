@@ -107,6 +107,8 @@ export interface SubmissionResult {
   rolls: number[];
   total: number;
   territoryId: string;
+  kind: "attack" | "heal";
+  amount: number;
   hpBefore: number;
   hpAfter: number;
   captured: boolean;
@@ -152,15 +154,16 @@ export interface DiscordStatus {
 
 export interface AdminSubmission {
   id: string;
-  status: "pending" | "approved" | "rejected";
+  status: "applied" | "confirmed" | "rejected" | "pending" | "approved";
   source: string;
   note: string | null;
   createdAt: string;
   reviewedAt: string | null;
   rejectReason: string | null;
+  revertNote: string | null;
   result: SubmissionResult | null;
-  player: { id: string; name: string; avatar: string | null };
-  team: TeamRef;
+  player: { id: string; name: string; username: string; avatar: string | null; discordId: string };
+  team: TeamRef & { god: string };
   task: { id: string; name: string; damage: string; groupId: string | null };
   territory: { id: string; name: string; currentHp: number; maxHp: number; ownerTeamId: string | null } | null;
   reviewerName: string | null;
@@ -171,7 +174,7 @@ export interface GameSettings {
   running: boolean;
   regen: { enabled: boolean; amount: number; everyMinutes: number };
   points: { perCapture: number; perDamage: number; perTerritoryPerHour: number };
-  capture: { hpAfterCapture: "base" | "max" };
+  capture: { hpAfterCapture: "half" | "base" | "max" };
   discord: { announceChannelId: string | null; reviewChannelId: string | null; teamCategoryId: string | null };
 }
 

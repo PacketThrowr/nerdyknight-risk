@@ -10,6 +10,8 @@ import { createSubmission, MAX_SCREENSHOT_BYTES, teamForChannel, type DiscordPla
 import { activeMap } from "../routes/board.js";
 import type { DiscordBot } from "./rest.js";
 import { publicKeyFromHex, verifyDiscordRequest } from "./verify.js";
+import { diceEmoji, renderCard } from "./card.js";
+import { parseDice } from "../game/dice.js";
 
 // Interaction and response types from Discord's API.
 const PING = 1, COMMAND = 2, AUTOCOMPLETE = 4;
@@ -75,7 +77,7 @@ function playerOf(i: Interaction): DiscordPlayer | null {
 
 export async function discordRoutes(
   app: FastifyInstance,
-  { config, db, bus, bot }: { config: Config; db: Db; bus: LiveBus; bot: DiscordBot },
+  { config, db, bus, bot, rng }: { config: Config; db: Db; bus: LiveBus; bot: DiscordBot; rng?: () => number },
 ) {
   const key = config.DISCORD_PUBLIC_KEY ? publicKeyFromHex(config.DISCORD_PUBLIC_KEY) : null;
   // The signature covers the exact bytes, so keep the raw body (this plugin only).
@@ -127,7 +129,10 @@ export async function discordRoutes(
         choices = rows
           .filter((t) => !q || t.name.toLowerCase().includes(q.toLowerCase()))
           .slice(0, 25)
-          .map((t) => ({ name: `${t.name} — ${t.currentHp}/${t.maxHp} HP${t.ownerTeamId ? "" : " (unclaimed)"}`.slice(0, 100), value: t.id }));
+          .map((t) => ({
+            name: `${t.name} — ${t.currentHp}/${t.maxHp} HP${t.ownerTeamId === team!.id ? " (yours: heal)" : t.ownerTeamId ? "" : " (unclaimed)"}`.slice(0, 100),
+            value: t.id,
+          }));
       }
     }
     return { type: AUTOCOMPLETE_RESULT, data: { choices } };
@@ -162,20 +167,84 @@ export async function discordRoutes(
 
     reply.send({ type: DEFERRED });
     void (async () => {
-      let content: string;
-      let embeds: Record<string, unknown>[] | undefined;
       try {
         const screenshot = await bot.download(attachment.url, MAX_SCREENSHOT_BYTES);
-        const r = await createSubmission(db, config, bus, { player, teamId: team.id, taskId, territoryId, note, screenshot, source: "discord" });
-        content = `📥 <@${player.discordId}> claims **${r.task.name}** (${r.task.damage}) against **${r.target.name}** (${r.target.currentHp}/${r.target.maxHp} HP). Waiting for an admin to review.`;
-        embeds = [{ image: { url: attachment.url }, color: parseInt(team.color.slice(1), 16), footer: note ? { text: `Note: ${note}` } : undefined }];
+        const r = await createSubmission(db, config, bus, { player, teamId: team.id, taskId, territoryId, note, screenshot, source: "discord", rng });
+        const msg = await rollMessage(r, player.discordId, note);
+        await bot.editOriginalResponse(i.token, msg.payload, msg.files);
       } catch (err) {
-        content = `⚠️ ${err instanceof GameError ? err.message : "Something went wrong saving that; try again or tell an admin."}`;
         if (!(err instanceof GameError)) logError(err);
+        const content = `⚠️ ${err instanceof GameError ? err.message : "Something went wrong saving that; try again or tell an admin."}`;
+        await bot.editOriginalResponse(i.token, { content, allowed_mentions: { users: [player.discordId] } }).catch(logError);
       }
-      await bot.editOriginalResponse(i.token, { content, embeds, allowed_mentions: { users: [player.discordId] } }).catch(logError);
     })();
     return reply;
+  }
+
+  // The reply to /submit: the roll card, plus the same story in text.
+  async function rollMessage(r: Awaited<ReturnType<typeof createSubmission>>, discordId: string, note?: string) {
+    const { result, task, team, target } = r;
+    const dice = parseDice(result.dice)!;
+    const name = r.player.displayName ?? r.player.username;
+    const heal = result.kind === "heal";
+    const outcome = result.captured
+      ? `🏴 **CAPTURED!** ${team.name} takes **${target.name}**${r.previousOwner ? ` from ${r.previousOwner.name}` : ""} with ${result.hpAfter}/${target.maxHp} HP.`
+      : heal
+        ? result.amount > 0
+          ? `💚 **Healed +${result.amount}** — ${target.name} is at ${result.hpAfter}/${target.maxHp} HP.`
+          : `💚 ${target.name} was already at full HP.`
+        : `🛡️ **${target.name} holds** with **${result.hpAfter}**/${target.maxHp} HP left.`;
+    const hpLine = result.captured ? `${result.hpBefore} → 0 HP` : `${result.hpBefore} → ${result.hpAfter} / ${target.maxHp} HP`;
+    let files: { name: string; data: Buffer; type: string }[] = [];
+    try {
+      const png = await renderCard(
+        {
+          teamName: team.name,
+          teamColor: team.color,
+          god: team.god,
+          player: name,
+          task: task.name,
+          territory: target.name,
+          dice: result.dice,
+          sides: dice.sides,
+          rolls: result.rolls,
+          modifier: dice.modifier,
+          total: result.total,
+          kind: result.kind,
+          amount: result.amount,
+          hpBefore: result.hpBefore,
+          hpAfter: result.hpAfter,
+          maxHp: target.maxHp,
+          captured: result.captured,
+          defenderName: r.previousOwner?.name ?? null,
+          defenderColor: r.previousOwner?.color ?? null,
+        },
+        config.WEB_DIR,
+      );
+      files = [{ name: "roll.png", data: png, type: "image/png" }];
+    } catch (err) {
+      logError(err);
+    }
+    const payload = {
+      content: `<@${discordId}>`,
+      allowed_mentions: { users: [discordId] },
+      embeds: [
+        {
+          color: parseInt(team.color.slice(1), 16),
+          author: { name: `${team.name} ${heal ? "heals" : "attacks"} ${target.name}` },
+          title: `🎲 ${task.name}: ${result.dice} → ${result.total}`,
+          description: [
+            `${diceEmoji(result.rolls, dice.sides)}${dice.modifier ? ` ${dice.modifier > 0 ? "+" : "−"} ${Math.abs(dice.modifier)}` : ""} = **${result.total}**`,
+            `${heal ? "Healing" : "Damage"}: **${result.amount}** · ${hpLine}`,
+            outcome,
+          ].join("\n"),
+          thumbnail: { url: new URL(`/gods/${team.god}.png`, config.PUBLIC_URL).toString() },
+          ...(files.length ? { image: { url: "attachment://roll.png" } } : {}),
+          footer: { text: `Applied now; an admin will confirm it.${note ? ` Note: ${note}` : ""}`.slice(0, 2000) },
+        },
+      ],
+    };
+    return { payload, files };
   }
   const logError = (err: unknown) => app.log.error({ err }, "discord interaction failed");
 

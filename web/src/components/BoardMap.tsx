@@ -12,6 +12,11 @@ export interface BoardMapProps {
   builder?: boolean;
   selectedId?: string | null;
   onSelect?: (id: string | null) => void;
+  // Public view: when set, territories outside it are dimmed.
+  highlightIds?: string[] | null;
+  // Territories that threaten the selection (or the highlighted team): red
+  // outline, and a line to the selected territory when there is one.
+  threatIds?: string[];
   // Link mode: clicks pick territories to link instead of selecting them.
   linkFrom?: string | null;
   linkMode?: boolean;
@@ -141,17 +146,23 @@ export function BoardMap(props: BoardMapProps) {
     if (!board.map) return;
 
     const centres = new Map<string, L.LatLng>();
+    const lit = props.highlightIds ? new Set(props.highlightIds) : null;
+    const threats = new Set(props.threatIds ?? []);
     for (const t of board.territories) {
       const selected = t.id === props.selectedId;
       const linkSource = t.id === props.linkFrom;
+      const threat = threats.has(t.id);
+      const dim = lit ? !lit.has(t.id) && !threat && !selected : false;
       const color = fillFor(t, board);
       const poly = L.polygon(
         t.polygon.map((p) => toLatLng(map, p)),
         {
-          color: selected || linkSource ? "#f5d76e" : "#111",
-          weight: selected || linkSource ? 3 : 1.5,
+          color: selected || linkSource ? "#f5d76e" : threat ? "#ff5a5a" : lit?.has(t.id) ? "#fff" : "#111",
+          weight: selected || linkSource ? 3.5 : threat ? 3 : lit?.has(t.id) ? 2.5 : 1.5,
+          dashArray: threat && !selected ? "8 5" : undefined,
           fillColor: color,
-          fillOpacity: t.ownerTeamId ? 0.55 : 0.35,
+          fillOpacity: dim ? 0.08 : t.ownerTeamId ? 0.55 : 0.35,
+          opacity: dim ? 0.4 : 1,
           bubblingMouseEvents: false,
         },
       );
@@ -189,12 +200,22 @@ export function BoardMap(props: BoardMapProps) {
         }),
       }).addTo(labels.current);
     }
+    // In the builder every link shows; on the public map only the ones that
+    // matter for the selection: who can attack the selected territory.
+    const focus = !props.builder && (props.selectedId || lit);
     for (const [a, b] of board.links) {
       const ca = centres.get(a), cb = centres.get(b);
       if (!ca || !cb) continue;
+      const attackLine = props.selectedId && ((a === props.selectedId && threats.has(b)) || (b === props.selectedId && threats.has(a)));
+      if (attackLine) {
+        const [from, to] = a === props.selectedId ? [cb, ca] : [ca, cb];
+        L.polyline([from, to], { color: "#ff5a5a", weight: 4, opacity: 0.95, interactive: false, className: "attack-line" }).addTo(lines.current);
+        continue;
+      }
+      if (focus) continue;
       L.polyline([ca, cb], { color: "#f5d76e", weight: 2, opacity: 0.8, dashArray: "6 6", interactive: false }).addTo(lines.current);
     }
-  }, [board, props.selectedId, props.linkFrom]);
+  }, [board, props.selectedId, props.linkFrom, props.highlightIds, props.threatIds]);
 
   // Draw a new territory.
   useEffect(() => {

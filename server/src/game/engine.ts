@@ -40,12 +40,13 @@ export async function taskRegion(db: DbOrTx, taskId: string): Promise<{ id: stri
   return row ?? null;
 }
 
-// Territories a team may attack: on the active map, not its own, and linked
-// to at least one territory it holds. With a task whose group is tied to a
-// region, only territories in that region.
-export async function validTargetIds(db: DbOrTx, teamId: string, taskId?: string): Promise<string[]> {
+// What a team can do with a task:
+// - attack: territories on the active map that aren't its own and are linked
+//   to one it holds; with a region task, only those in that region.
+// - heal: its own territories in the task's region (region tasks only).
+export async function targetsFor(db: DbOrTx, teamId: string, taskId?: string): Promise<{ attack: string[]; heal: string[] }> {
   const region = taskId ? await taskRegion(db, taskId) : null;
-  const rows = await db.execute<{ id: string }>(sql`
+  const attack = await db.execute<{ id: string }>(sql`
     select distinct t.id
     from ${territories} t
     join ${maps} m on m.id = t.map_id and m.is_active
@@ -55,128 +56,184 @@ export async function validTargetIds(db: DbOrTx, teamId: string, taskId?: string
       and t.owner_team_id is distinct from ${teamId}
       ${region ? sql`and t.region_id = ${region.id}` : sql``}
   `);
-  return rows.map((r) => r.id);
+  const heal = region
+    ? await db.execute<{ id: string }>(sql`
+        select t.id from ${territories} t
+        join ${maps} m on m.id = t.map_id and m.is_active
+        where t.owner_team_id = ${teamId} and t.region_id = ${region.id}
+      `)
+    : [];
+  return { attack: attack.map((r) => r.id), heal: heal.map((r) => r.id) };
 }
 
-// Why a team can't attack a territory with a task, in words (null = it can).
+// Everything a team may target with a task (attack or heal).
+export async function validTargetIds(db: DbOrTx, teamId: string, taskId?: string): Promise<string[]> {
+  const t = await targetsFor(db, teamId, taskId);
+  return [...t.attack, ...t.heal];
+}
+
+// Why a team can't target a territory with a task, in words (null = it can).
 export async function targetProblem(db: DbOrTx, teamId: string, taskId: string, target: { id: string; name: string; ownerTeamId: string | null; regionId: string | null }) {
-  if (target.ownerTeamId === teamId) return `${target.name} already belongs to this team. Pick another target.`;
   const region = await taskRegion(db, taskId);
+  if (target.ownerTeamId === teamId) {
+    if (!region) return `${target.name} already belongs to this team. Only tasks from a region's group can heal your own land.`;
+    if (target.regionId !== region.id) return `That task heals only your land in ${region.name}, and ${target.name} isn't there.`;
+    return null;
+  }
   if (region && target.regionId !== region.id) return `That task only counts against territories in ${region.name}, and ${target.name} isn't there. Pick a target in ${region.name}.`;
   if (!(await validTargetIds(db, teamId, taskId)).includes(target.id)) return `${target.name} isn't next to any territory this team holds. Pick another target.`;
   return null;
 }
 
-// ----------------------------------------------------------------- approval
-
-export async function approveSubmission(
-  db: Db,
-  opts: { submissionId: string; reviewerId: string; territoryId?: string; rng?: () => number; bus?: LiveBus },
-): Promise<SubmissionResult> {
-  const settings = await getSettings(db);
-  const { result, written } = await db.transaction(async (tx) => {
-    const [sub] = await tx.select().from(submissions).where(eq(submissions.id, opts.submissionId)).for("update");
-    if (!sub) throw new GameError("No such submission.", 404);
-    if (sub.status !== "pending") throw new GameError(`That submission was already ${sub.status}.`);
-
-    const targetId = opts.territoryId ?? sub.territoryId;
-    if (!targetId) throw new GameError("Pick a territory to attack.");
-    const [target] = await tx.select().from(territories).where(eq(territories.id, targetId)).for("update");
-    if (!target) throw new GameError("That territory no longer exists.");
-    const problem = await targetProblem(tx, sub.teamId, sub.taskId, target);
-    if (problem) throw new GameError(problem);
-    const [task] = await tx.select().from(tasks).where(eq(tasks.id, sub.taskId));
-    const dice = task && parseDice(task.damage);
-    if (!task || !dice) throw new GameError("The task's damage dice are invalid.");
-    const [team] = await tx.select().from(teams).where(eq(teams.id, sub.teamId));
-    const [player] = await tx.select().from(users).where(eq(users.id, sub.userId));
-
-    const { rolls, total } = roll(dice, opts.rng);
-    const hpBefore = target.currentHp;
-    const dealt = Math.min(total, hpBefore);
-    let hpAfter = hpBefore - dealt;
-    const captured = hpAfter === 0;
-    const previousOwnerTeamId = target.ownerTeamId;
-    if (captured) hpAfter = settings.capture.hpAfterCapture === "max" ? target.maxHp : target.baseHp;
-
-    await tx
-      .update(territories)
-      .set(
-        captured
-          ? { ownerTeamId: sub.teamId, currentHp: hpAfter, capturedAt: new Date(), updatedAt: new Date() }
-          : { currentHp: hpAfter, updatedAt: new Date() },
-      )
-      .where(eq(territories.id, target.id));
-
-    const result: SubmissionResult = {
-      dice: formatDice(dice),
-      rolls,
-      total,
-      territoryId: target.id,
-      hpBefore,
-      hpAfter,
-      captured,
-      previousOwnerTeamId,
-    };
-    await tx
-      .update(submissions)
-      .set({ status: "approved", territoryId: target.id, reviewedBy: opts.reviewerId, reviewedAt: new Date(), result })
-      .where(eq(submissions.id, sub.id));
-
-    const ledger: (typeof points.$inferInsert)[] = [];
-    if (settings.points.perDamage > 0 && dealt > 0)
-      ledger.push({ teamId: sub.teamId, amount: dealt * settings.points.perDamage, reason: "damage", territoryId: target.id, submissionId: sub.id });
-    if (captured && settings.points.perCapture > 0)
-      ledger.push({ teamId: sub.teamId, amount: settings.points.perCapture, reason: "capture", territoryId: target.id, submissionId: sub.id });
-    if (ledger.length) await tx.insert(points).values(ledger);
-
-    const names = { team: team?.name, player: player?.displayName ?? player?.username, task: task.name, territory: target.name };
-    const list: NewEvent[] = [
-      {
-        type: "attack",
-        actorUserId: sub.userId,
-        teamId: sub.teamId,
-        territoryId: target.id,
-        submissionId: sub.id,
-        data: { ...names, dice: result.dice, rolls, total, dealt, hpBefore, hpAfter: captured ? 0 : hpAfter },
-      },
-    ];
-    if (captured) {
-      const [prev] = previousOwnerTeamId ? await tx.select().from(teams).where(eq(teams.id, previousOwnerTeamId)) : [];
-      list.push({
-        type: "capture",
-        actorUserId: sub.userId,
-        teamId: sub.teamId,
-        territoryId: target.id,
-        submissionId: sub.id,
-        data: { ...names, from: prev?.name ?? null, hp: hpAfter },
-      });
-    }
-    return { result, written: await addEvents(tx, list) };
-  });
-  publish(opts.bus, written);
-  return result;
+export function hpAfterCapture(rule: GameSettings["capture"]["hpAfterCapture"], t: { baseHp: number; maxHp: number }) {
+  if (rule === "max") return t.maxHp;
+  if (rule === "base") return t.baseHp;
+  return Math.max(1, Math.ceil(t.baseHp / 2));
 }
 
+// ------------------------------------------------------ applying a submission
+
+// Rolls a submission's dice and applies them straight away: damage (capture
+// at 0 HP) or, on the team's own land, healing up to max HP. Admins then
+// confirm it or reject it (which reverses it). Runs inside the caller's
+// transaction, with the territory row locked.
+export async function applySubmission(tx: Tx, opts: { submissionId: string; rng?: () => number; settings: GameSettings }) {
+  const [sub] = await tx.select().from(submissions).where(eq(submissions.id, opts.submissionId)).for("update");
+  if (!sub) throw new GameError("No such submission.", 404);
+  if (!sub.territoryId) throw new GameError("Pick a territory.");
+  const [target] = await tx.select().from(territories).where(eq(territories.id, sub.territoryId)).for("update");
+  if (!target) throw new GameError("That territory no longer exists.");
+  const problem = await targetProblem(tx, sub.teamId, sub.taskId, target);
+  if (problem) throw new GameError(problem);
+  const [task] = await tx.select().from(tasks).where(eq(tasks.id, sub.taskId));
+  const dice = task && parseDice(task.damage);
+  if (!task || !dice) throw new GameError("The task's damage dice are invalid.");
+  const [team] = await tx.select().from(teams).where(eq(teams.id, sub.teamId));
+  const [player] = await tx.select().from(users).where(eq(users.id, sub.userId));
+
+  const { rolls, total } = roll(dice, opts.rng);
+  const kind: "attack" | "heal" = target.ownerTeamId === sub.teamId ? "heal" : "attack";
+  const hpBefore = target.currentHp;
+  let amount: number, hpAfter: number, captured = false;
+  if (kind === "heal") {
+    hpAfter = Math.min(target.maxHp, hpBefore + total);
+    amount = hpAfter - hpBefore;
+  } else {
+    amount = Math.min(total, hpBefore);
+    hpAfter = hpBefore - amount;
+    captured = hpAfter === 0;
+    if (captured) hpAfter = hpAfterCapture(opts.settings.capture.hpAfterCapture, target);
+  }
+  await tx
+    .update(territories)
+    .set(captured ? { ownerTeamId: sub.teamId, currentHp: hpAfter, capturedAt: new Date(), updatedAt: new Date() } : { currentHp: hpAfter, updatedAt: new Date() })
+    .where(eq(territories.id, target.id));
+
+  const result: SubmissionResult = {
+    dice: formatDice(dice),
+    rolls,
+    total,
+    territoryId: target.id,
+    kind,
+    amount,
+    hpBefore,
+    hpAfter,
+    captured,
+    previousOwnerTeamId: target.ownerTeamId,
+    previousCapturedAt: target.capturedAt ? target.capturedAt.toISOString() : null,
+  };
+  await tx.update(submissions).set({ status: "applied", result }).where(eq(submissions.id, sub.id));
+
+  const ledger: (typeof points.$inferInsert)[] = [];
+  if (kind === "attack" && opts.settings.points.perDamage > 0 && amount > 0)
+    ledger.push({ teamId: sub.teamId, amount: amount * opts.settings.points.perDamage, reason: "damage", territoryId: target.id, submissionId: sub.id });
+  if (captured && opts.settings.points.perCapture > 0)
+    ledger.push({ teamId: sub.teamId, amount: opts.settings.points.perCapture, reason: "capture", territoryId: target.id, submissionId: sub.id });
+  if (ledger.length) await tx.insert(points).values(ledger);
+
+  const names = { team: team?.name, player: player?.displayName ?? player?.username, task: task.name, territory: target.name };
+  const base = { actorUserId: sub.userId, teamId: sub.teamId, territoryId: target.id, submissionId: sub.id };
+  const list: NewEvent[] = [
+    kind === "heal"
+      ? { ...base, type: "heal", data: { ...names, dice: result.dice, rolls, total, healed: amount, hpBefore, hpAfter, maxHp: target.maxHp } }
+      : { ...base, type: "attack", data: { ...names, dice: result.dice, rolls, total, dealt: amount, hpBefore, hpAfter: captured ? 0 : hpAfter, maxHp: target.maxHp } },
+  ];
+  let previousOwner: { name: string; color: string; god: string; discordChannelId: string | null } | undefined;
+  if (captured) {
+    [previousOwner] = target.ownerTeamId ? await tx.select().from(teams).where(eq(teams.id, target.ownerTeamId)) : [];
+    list.push({ ...base, type: "capture", data: { ...names, from: previousOwner?.name ?? null, hp: hpAfter } });
+  }
+  const written = await addEvents(tx, list);
+  return { result, written, task, team: team!, target: { ...target, currentHp: hpAfter }, player: player!, previousOwner };
+}
+
+// ------------------------------------------------------------ admin review
+
+export async function confirmSubmission(db: Db, opts: { submissionId: string; reviewerId: string; bus?: LiveBus }) {
+  const written = await db.transaction(async (tx) => {
+    const [sub] = await tx.select().from(submissions).where(eq(submissions.id, opts.submissionId)).for("update");
+    if (!sub) throw new GameError("No such submission.", 404);
+    if (sub.status !== "applied") throw new GameError(`That submission was already ${sub.status}.`);
+    await tx.update(submissions).set({ status: "confirmed", reviewedBy: opts.reviewerId, reviewedAt: new Date() }).where(eq(submissions.id, sub.id));
+    return [];
+  });
+  publish(opts.bus, written);
+}
+
+// Rejecting an applied submission reverses it: damage given back, healing
+// taken away, a capture handed back (if the territory hasn't changed hands
+// since), and its points removed.
 export async function rejectSubmission(db: Db, opts: { submissionId: string; reviewerId: string; reason: string; bus?: LiveBus }) {
   const written = await db.transaction(async (tx) => {
     const [sub] = await tx.select().from(submissions).where(eq(submissions.id, opts.submissionId)).for("update");
     if (!sub) throw new GameError("No such submission.", 404);
-    if (sub.status !== "pending") throw new GameError(`That submission was already ${sub.status}.`);
-    await tx
-      .update(submissions)
-      .set({ status: "rejected", reviewedBy: opts.reviewerId, reviewedAt: new Date(), rejectReason: opts.reason })
-      .where(eq(submissions.id, sub.id));
+    if (sub.status !== "applied" && sub.status !== "pending") throw new GameError(`That submission was already ${sub.status}.`);
     const [task] = await tx.select().from(tasks).where(eq(tasks.id, sub.taskId));
     const [player] = await tx.select().from(users).where(eq(users.id, sub.userId));
     const [team] = await tx.select().from(teams).where(eq(teams.id, sub.teamId));
+    const r = sub.status === "applied" ? sub.result : null;
+
+    let revertNote: string | null = null;
+    let reverted: Record<string, unknown> = {};
+    if (r) {
+      const [t] = await tx.select().from(territories).where(eq(territories.id, r.territoryId)).for("update");
+      if (!t) revertNote = "The territory no longer exists.";
+      else if (r.captured) {
+        if (t.ownerTeamId === sub.teamId) {
+          await tx
+            .update(territories)
+            .set({ ownerTeamId: r.previousOwnerTeamId, currentHp: Math.min(t.maxHp, Math.max(1, r.hpBefore)), capturedAt: r.previousCapturedAt ? new Date(r.previousCapturedAt) : null, updatedAt: new Date() })
+            .where(eq(territories.id, t.id));
+          reverted = { territory: t.name, hp: Math.max(1, r.hpBefore), returnedTo: r.previousOwnerTeamId };
+        } else revertNote = `${t.name} has changed hands since, so the capture couldn't be undone (points were still removed).`;
+      } else {
+        const expectedOwner = r.kind === "heal" ? sub.teamId : r.previousOwnerTeamId;
+        if (t.ownerTeamId !== expectedOwner) revertNote = `${t.name} has changed hands since, so its HP was left as it is (points were still removed).`;
+        else {
+          const hp = r.kind === "heal" ? Math.max(1, t.currentHp - r.amount) : Math.min(t.maxHp, t.currentHp + r.amount);
+          await tx.update(territories).set({ currentHp: hp, updatedAt: new Date() }).where(eq(territories.id, t.id));
+          reverted = { territory: t.name, from: t.currentHp, to: hp };
+        }
+      }
+      // Undo the points this submission earned.
+      const earned = await tx.select().from(points).where(eq(points.submissionId, sub.id));
+      const byTeam = new Map<string, number>();
+      for (const p of earned) if (p.reason !== "revert") byTeam.set(p.teamId, (byTeam.get(p.teamId) ?? 0) + p.amount);
+      const undo = [...byTeam.entries()].filter(([, a]) => a !== 0).map(([teamId, a]) => ({ teamId, amount: -a, reason: "revert" as const, submissionId: sub.id, territoryId: r.territoryId, note: "submission rejected" }));
+      if (undo.length) await tx.insert(points).values(undo);
+    }
+    await tx
+      .update(submissions)
+      .set({ status: "rejected", reviewedBy: opts.reviewerId, reviewedAt: new Date(), rejectReason: opts.reason, revertNote })
+      .where(eq(submissions.id, sub.id));
     return addEvents(tx, [
       {
         type: "rejected",
         actorUserId: sub.userId,
         teamId: sub.teamId,
+        territoryId: r?.territoryId ?? sub.territoryId,
         submissionId: sub.id,
-        data: { player: player?.displayName ?? player?.username, team: team?.name, task: task?.name, reason: opts.reason },
+        data: { player: player?.displayName ?? player?.username, team: team?.name, task: task?.name, reason: opts.reason, kind: r?.kind ?? null, amount: r?.amount ?? 0, captured: r?.captured ?? false, ...reverted, revertNote },
       },
     ]);
   });

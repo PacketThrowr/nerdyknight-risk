@@ -10,6 +10,8 @@ COPY . .
 RUN npm run build && npm prune --omit=dev --no-audit --no-fund
 
 FROM node:24.24.0-trixie-slim
+# Fonts for the roll cards the bot draws (SVG text rendered by sharp).
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core fontconfig && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production PORT=8080 WEB_DIR=/app/web/dist DATA_DIR=/data
 WORKDIR /app
 COPY --from=build /app/package.json ./

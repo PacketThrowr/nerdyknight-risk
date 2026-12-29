@@ -24,8 +24,9 @@ export const gameSettingsSchema = z.object({
     perTerritoryPerHour: z.number().int().min(0).max(100_000),
   }),
   capture: z.object({
-    // HP a territory has right after it's captured.
-    hpAfterCapture: z.enum(["base", "max"]),
+    // HP a territory has right after it's captured: half its base HP
+    // (rounded up), its base HP, or its max HP.
+    hpAfterCapture: z.enum(["half", "base", "max"]),
   }),
   discord: z.object({
     // Captures and game start/pause are announced here (optional).
@@ -42,7 +43,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   running: false,
   regen: { enabled: true, amount: 1, everyMinutes: 60 },
   points: { perCapture: 10, perDamage: 1, perTerritoryPerHour: 1 },
-  capture: { hpAfterCapture: "base" },
+  capture: { hpAfterCapture: "half" },
   discord: { announceChannelId: null, reviewChannelId: null, teamCategoryId: null },
 };
 

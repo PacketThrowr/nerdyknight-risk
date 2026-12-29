@@ -1,7 +1,8 @@
 // Browser test of the game, Discord-first: starting land, the game started
 // by an admin, a player's /submit arriving from Discord (a signed
-// interaction, as Discord sends it), admin approval on the site, and live
-// updates on an open public map and the public Teams page.
+// interaction, as Discord sends it) applied at once, admin confirm and deny
+// on the site, live updates on an open public map and the public Teams page,
+// and the map's team and territory panels.
 import { chromium } from "playwright";
 import { createPrivateKey, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -62,7 +63,7 @@ log("game running:", (await (await fetch(BASE + "/api/board")).json()).game.runn
 // A visitor keeps the public map open, another the Teams page.
 const watcher = await page(null);
 await watcher.goto(BASE + "/");
-await watcher.waitForSelector(".standings");
+await watcher.waitForSelector(".score-overlay .score-row");
 const teamsPage = await page(null);
 await teamsPage.goto(BASE + "/#/teams");
 await teamsPage.waitForSelector(".team-card");
@@ -71,33 +72,75 @@ await teamsPage.waitForSelector(".team-card");
 const ac = await discord(interaction(4, "submit", [{ name: "target", type: 3, value: "", focused: true }]));
 log("autocomplete targets:", ac.body.data.choices.map((c) => c.name));
 const taskAc = await discord(interaction(4, "submit", [{ name: "task", type: 3, value: "whip", focused: true }]));
-const sub = await discord(interaction(2, "submit", [
-  { name: "task", type: 3, value: taskAc.body.data.choices[0].value },
-  { name: "target", type: 3, value: ac.body.data.choices[0].value },
-  { name: "screenshot", type: 11, value: "a1" },
-], { a1: { url: `http://localhost:8080${board0.map.previewUrl}`, size: 5000, filename: "drop.webp" } }));
+const target = ac.body.data.choices[0];
+const submitOnce = () =>
+  discord(interaction(2, "submit", [
+    { name: "task", type: 3, value: taskAc.body.data.choices[0].value },
+    { name: "target", type: 3, value: target.value },
+    { name: "screenshot", type: 11, value: "a1" },
+  ], { a1: { url: `http://localhost:8080${board0.map.previewUrl}`, size: 5000, filename: "drop.webp" } }));
+const hpOf = async () => (await (await fetch(BASE + "/api/board")).json()).territories.find((t) => t.id === target.value).currentHp;
+const hp0 = await hpOf();
+const sub = await submitOnce();
 log("discord /submit answered:", sub.status, "type", sub.body.type, "(5 = deferred)");
+const waitHp = async (pred) => { for (let i = 0; i < 50; i++) { const hp = await hpOf(); if (pred(hp)) return hp; await new Promise((r) => setTimeout(r, 200)); } throw new Error("HP never changed"); };
+const hp1 = await waitHp((hp) => hp !== hp0);
+log(`applied at once: ${target.name.split(" — ")[0]} ${hp0} -> ${hp1} HP`);
 const targets = await discord(interaction(2, "targets", []));
 log("/targets:", targets.body.data.content.split("\n")[0]);
 
-// The admin reviews it on the site.
+// The admin confirms it on the site.
 await admin.goto(BASE + "/#/submissions");
-await admin.waitForSelector(".review", { timeout: 10000 });
-const shotOk = await admin.locator(".review .shot img").evaluate((img) => img.complete && img.naturalWidth > 0);
-log("admin sees screenshot:", shotOk, "| player:", await admin.locator(".review-who strong").innerText());
-await admin.click('button:has-text("Approve & roll")');
-await admin.waitForSelector("text=Nothing waiting", { timeout: 8000 });
-log("reviewed row:", (await admin.locator(".panel table tr").first().innerText()).replace(/\s+/g, " "));
+await admin.waitForSelector(".subs tbody tr", { timeout: 10000 });
+const shotOk = await admin.locator(".subs .thumb img").first().evaluate((img) => img.complete && img.naturalWidth > 0);
+log("admin sees screenshot:", shotOk, "| row:", (await admin.locator(".subs tbody tr").first().innerText()).replace(/\s+/g, " "));
+await admin.screenshot({ path: `${OUT}/submissions.png` });
+await admin.click('.subs button:has-text("Confirm")');
+await admin.waitForSelector("text=Nothing to confirm", { timeout: 8000 });
+
+// A second claim, denied: its damage is undone.
+await submitOnce();
+const hp2 = await waitHp((hp) => hp !== hp1);
+await admin.waitForSelector('.subs button:has-text("Deny")', { timeout: 8000 });
+await admin.click('.subs button:has-text("Deny")');
+await admin.fill('.subs input[placeholder^="Why"]', "Wrong item");
+await admin.click('.subs button:has-text("Deny & undo")');
+await admin.waitForSelector("text=Nothing to confirm", { timeout: 8000 });
+log(`denied: ${hp1} -> ${hp2} -> ${await hpOf()} HP`);
+await admin.click('[role=tab]:has-text("All")');
+await admin.waitForSelector(".subs .badge-rejected");
+log("all tab statuses:", await admin.locator(".subs tbody .badge").allInnerTexts());
 
 // Both open public pages updated by themselves.
 await watcher.waitForFunction(() => document.querySelectorAll(".feed li").length >= 3, null, { timeout: 8000 });
-log("live feed:", (await watcher.locator(".feed li").allInnerTexts()).slice(0, 3).map((s) => s.replace(/\s+/g, " ")));
+log("live feed:", (await watcher.locator(".feed li").allInnerTexts()).slice(0, 4).map((s) => s.replace(/\s+/g, " ")));
 await watcher.waitForSelector(".terr-label-box img");
 log("map labels:", (await watcher.locator(".terr-label-box").allInnerTexts()).map((s) => s.replace(/\s+/g, " ")), "| god symbols on map:", await watcher.locator(".terr-label-box img").count());
+log("score overlay:", (await watcher.locator(".score-row").allInnerTexts()).map((s) => s.replace(/\s+/g, " ")));
 await watcher.screenshot({ path: `${OUT}/public-live.png` });
 await teamsPage.waitForFunction(() => /\d+\s*pts/.test(document.body.innerText) && !document.body.innerText.includes("0 pts"), null, { timeout: 8000 });
 log("public Teams page:", (await teamsPage.locator(".team-card").first().innerText()).replace(/\s+/g, " ").slice(0, 160));
 await teamsPage.screenshot({ path: `${OUT}/teams-public.png` });
+
+// Clicking a team's score highlights its land and lists it in the side panel.
+await watcher.click('.score-row:has-text("Red Knights")');
+await watcher.waitForSelector(".detail h3:has-text('Red Knights')");
+log("team panel:", (await watcher.locator(".detail h4").allInnerTexts()), "| rows:", (await watcher.locator(".detail .terr-list summary").allInnerTexts()).map((s) => s.replace(/\s+/g, " ")));
+await watcher.locator(".detail .terr-list details").last().locator("summary").click({ position: { x: 4, y: 8 } });
+await watcher.waitForTimeout(300);
+await watcher.screenshot({ path: `${OUT}/public-team.png` });
+
+// Clicking a territory shows who can attack it and which tasks count.
+const wb = await (await fetch(BASE + "/api/board")).json();
+const wcentres = await watcher.locator("path.leaflet-interactive").evaluateAll((els) =>
+  els.map((e) => { const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; }),
+);
+await watcher.click('.detail button[aria-label="Close"]');
+await watcher.mouse.click(...wcentres[wb.territories.findIndex((t) => t.id === target.value)]);
+await watcher.waitForSelector(".detail h4:has-text('Can be attacked by')");
+log("territory panel:", (await watcher.locator(".detail").innerText()).replace(/\s+/g, " ").slice(0, 300));
+log("attack lines on map:", await watcher.locator("path.attack-line").count());
+await watcher.screenshot({ path: `${OUT}/public-territory.png` });
 
 // Public Tasks page.
 const tasksPage = await page(null);

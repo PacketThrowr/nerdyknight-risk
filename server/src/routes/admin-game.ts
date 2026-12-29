@@ -1,11 +1,11 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { alias } from "drizzle-orm/pg-core";
-import { desc, eq } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/client.js";
 import { maps, submissions, tasks, teams, territories, users } from "../db/schema.js";
 import type { LiveBus } from "../game/bus.js";
-import { adminSetTerritory, approveSubmission, GameError, publish, rejectSubmission, setRunning, validTargetIds } from "../game/engine.js";
+import { adminSetTerritory, confirmSubmission, GameError, publish, rejectSubmission, setRunning } from "../game/engine.js";
 import { gameSettingsSchema, getSettings, putSettings } from "../game/settings.js";
 import { requireAdmin } from "./guards.js";
 
@@ -24,13 +24,16 @@ async function run<T>(reply: FastifyReply, fn: () => Promise<T>) {
   }
 }
 
-export async function adminGameRoutes(app: FastifyInstance, { db, bus, rng }: { db: Db; bus: LiveBus; rng?: () => number }) {
+export async function adminGameRoutes(app: FastifyInstance, { db, bus }: { db: Db; bus: LiveBus }) {
   app.addHook("preHandler", requireAdmin);
 
   // ------------------------------------------------------------ submissions
+  // The review queue: submissions already applied to the board, waiting for
+  // an admin to confirm or reject them (?status=applied, the default), or
+  // everything (?status=all).
   const reviewer = alias(users, "reviewer");
   app.get<{ Querystring: { status?: string } }>("/api/admin/submissions", async (req) => {
-    const status = req.query.status === "all" ? undefined : (req.query.status ?? "pending");
+    const status = req.query.status === "all" ? undefined : (req.query.status ?? "applied");
     const rows = await db
       .select({
         id: submissions.id,
@@ -40,13 +43,14 @@ export async function adminGameRoutes(app: FastifyInstance, { db, bus, rng }: { 
         createdAt: submissions.createdAt,
         reviewedAt: submissions.reviewedAt,
         rejectReason: submissions.rejectReason,
+        revertNote: submissions.revertNote,
         result: submissions.result,
         hasScreenshot: submissions.screenshot,
-        player: { id: users.id, name: users.displayName, username: users.username, avatar: users.avatar },
-        team: { id: teams.id, name: teams.name, color: teams.color },
+        player: { id: users.id, name: users.displayName, username: users.username, avatar: users.avatar, discordId: users.discordId },
+        team: { id: teams.id, name: teams.name, color: teams.color, god: teams.god },
         task: { id: tasks.id, name: tasks.name, damage: tasks.damage, groupId: tasks.groupId },
         territory: { id: territories.id, name: territories.name, currentHp: territories.currentHp, maxHp: territories.maxHp, ownerTeamId: territories.ownerTeamId },
-        reviewerName: reviewer.displayName,
+        reviewerName: sql<string | null>`coalesce(${reviewer.displayName}, ${reviewer.username})`,
       })
       .from(submissions)
       .innerJoin(users, eq(users.id, submissions.userId))
@@ -54,30 +58,24 @@ export async function adminGameRoutes(app: FastifyInstance, { db, bus, rng }: { 
       .innerJoin(tasks, eq(tasks.id, submissions.taskId))
       .leftJoin(territories, eq(territories.id, submissions.territoryId))
       .leftJoin(reviewer, eq(reviewer.id, submissions.reviewedBy))
-      .where(status ? eq(submissions.status, status as "pending") : undefined)
-      .orderBy(status === "pending" ? submissions.createdAt : desc(submissions.createdAt))
+      .where(status ? eq(submissions.status, status as "applied") : undefined)
+      .orderBy(desc(submissions.createdAt))
       .limit(200);
-    // Valid targets per pending submission (its team and its task's region),
-    // so the reviewer can redirect an attack.
-    const targets: Record<string, string[]> = {};
-    for (const r of rows.filter((x) => x.status === "pending")) targets[r.id] = await validTargetIds(db, r.team.id, r.task.id);
     return {
       submissions: rows.map(({ hasScreenshot, ...r }) => ({
         ...r,
         player: { ...r.player, name: r.player.name ?? r.player.username },
         screenshotUrl: hasScreenshot ? `/api/submissions/${r.id}/screenshot` : null,
       })),
-      validTargets: targets,
     };
   });
 
-  app.post<{ Params: { id: string } }>("/api/admin/submissions/:id/approve", async (req, reply) => {
+  app.post<{ Params: { id: string } }>("/api/admin/submissions/:id/confirm", async (req, reply) => {
     if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
-    const body = z.object({ territoryId: uuid.optional() }).safeParse(req.body ?? {});
-    if (!body.success) return bad(reply, "territoryId: invalid");
-    return run(reply, () =>
-      approveSubmission(db, { submissionId: req.params.id, reviewerId: req.user!.id, territoryId: body.data.territoryId, rng, bus }),
-    );
+    return run(reply, async () => {
+      await confirmSubmission(db, { submissionId: req.params.id, reviewerId: req.user!.id, bus });
+      return { ok: true };
+    });
   });
 
   app.post<{ Params: { id: string } }>("/api/admin/submissions/:id/reject", async (req, reply) => {

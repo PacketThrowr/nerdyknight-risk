@@ -113,7 +113,8 @@ export function Settings() {
         <h3>Captures</h3>
         <label>
           HP right after a capture
-          <select value={s.capture.hpAfterCapture} onChange={(e) => setS({ ...s, capture: { hpAfterCapture: e.target.value as "base" | "max" } })}>
+          <select value={s.capture.hpAfterCapture} onChange={(e) => setS({ ...s, capture: { hpAfterCapture: e.target.value as "half" | "base" | "max" } })}>
+            <option value="half">Half the territory's base HP</option>
             <option value="base">The territory's base HP</option>
             <option value="max">The territory's max HP</option>
           </select>

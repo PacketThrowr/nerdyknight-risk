@@ -29,8 +29,10 @@ export function describeEvent(e: GameEvent): string {
       return `${d.team} hits ${d.territory} for ${d.dealt} (${d.dice}${Array.isArray(d.rolls) && d.rolls.length ? `: ${d.rolls.join("+")}` : ""}) — ${d.hpAfter} HP left · ${d.player}'s ${d.task}`;
     case "capture":
       return `${d.team} captured ${d.territory}${d.from ? ` from ${d.from}` : ""}!`;
+    case "heal":
+      return `${d.team} healed ${d.territory} +${d.healed} (${d.dice}${Array.isArray(d.rolls) && d.rolls.length ? `: ${d.rolls.join("+")}` : ""}) — ${d.hpAfter}/${d.maxHp} HP · ${d.player}'s ${d.task}`;
     case "rejected":
-      return `${d.player}'s ${d.task} was rejected: ${d.reason}`;
+      return `${d.player}'s ${d.task} was denied by an admin and undone: ${d.reason}`;
     case "regen":
       return `${d.territories} held territories regenerated ${d.hp} HP`;
     case "game_started":
