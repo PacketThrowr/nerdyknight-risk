@@ -2,7 +2,8 @@
 // keep-highest / keep-lowest: "NdSkhK" rolls N dice and keeps the K highest
 // ("2d20kh1": advantage), "NdSklK" the K lowest ("2d20kl1": disadvantage);
 // "kh"/"kl" alone keep 1. N 1-20 dice, S 2-100 sides, M 0-100, K 1-N.
-// Whitespace and case are ignored.
+// Whitespace and case are ignored. A roll can come out to 0 (that drop did
+// nothing this time; below 0 counts as 0), but its best roll must be at least 1.
 export interface Dice {
   count: number;
   sides: number;
@@ -31,8 +32,8 @@ export function parseDice(input: string): Dice | null {
     // Keeping all of them is just rolling them.
     if (n < count) keep = { mode: m[3].toLowerCase() as "h" | "l", n };
   }
-  // A roll must always deal at least 1 damage.
-  if ((keep?.n ?? count) + mod < 1) return null;
+  // It must be able to do something: its best roll at least 1.
+  if ((keep?.n ?? count) * sides + mod < 1) return null;
   return keep ? { count, sides, modifier: mod, keep } : { count, sides, modifier: mod };
 }
 
@@ -45,7 +46,7 @@ export function formatDice(d: Dice): string {
 
 export function diceRange(d: Dice): { min: number; max: number } {
   const counted = d.keep?.n ?? d.count;
-  return { min: Math.max(1, counted + d.modifier), max: counted * d.sides + d.modifier };
+  return { min: Math.max(0, counted + d.modifier), max: counted * d.sides + d.modifier };
 }
 
 // rng() returns [0, 1). Injected so tests (and replays) are deterministic.
@@ -62,5 +63,5 @@ export function roll(d: Dice, rng: () => number = Math.random): { rolls: number[
       .sort((a, b) => a - b);
   }
   const kept = rolls.filter((_, i) => !dropped.includes(i));
-  return { rolls, dropped, total: Math.max(1, kept.reduce((a, b) => a + b, 0) + d.modifier) };
+  return { rolls, dropped, total: Math.max(0, kept.reduce((a, b) => a + b, 0) + d.modifier) };
 }

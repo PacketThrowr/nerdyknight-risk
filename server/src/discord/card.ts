@@ -155,13 +155,13 @@ export function cardSvg(c: CardInput, webDir?: string): string {
   const outcome = c.captured
     ? { text: "CAPTURED!", fill: "#f5d76e", ink: "#1a1405" }
     : heal
-      ? { text: c.amount > 0 ? `HEALED +${c.amount}` : "ALREADY FULL", fill: "#4cd27a", ink: "#08210f" }
+      ? { text: c.amount > 0 ? `HEALED +${c.amount}` : c.total === 0 ? "NO HEALING" : "ALREADY FULL", fill: "#4cd27a", ink: "#08210f" }
       : { text: `${c.hpAfter} HP LEFT`, fill: "#e24b4b", ink: "#ffffff" };
   const sub = c.captured
     ? `${c.defenderName ? `Taken from ${c.defenderName}` : "Unclaimed land taken"}`
     : heal
-      ? "Your land holds stronger"
-      : `${c.defenderName ?? "Unclaimed"} holds on`;
+      ? c.total === 0 ? "Rolled 0 this time" : "Your land holds stronger"
+      : c.total === 0 ? "Rolled 0: no damage" : `${c.defenderName ?? "Unclaimed"} holds on`;
   const banner = [
     `<g transform="translate(700 300)">`,
     `<rect x="0" y="0" width="220" height="74" rx="14" fill="${outcome.fill}"/>`,

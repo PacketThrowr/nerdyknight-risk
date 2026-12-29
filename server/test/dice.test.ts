@@ -10,7 +10,7 @@ test.each([
   expect(parseDice(input)).toEqual(expected);
 });
 
-test.each(["", "d6", "1d1", "0d6", "21d6", "1d101", "1d6+", "1d6*2", "abc", "0", "1d6-1", "101", "1d6+101"])(
+test.each(["", "d6", "1d1", "0d6", "21d6", "1d101", "1d6+", "1d6*2", "abc", "0", "1d2-2", "1d6-6", "101", "1d6+101"])(
   "rejects %j",
   (input) => {
     expect(parseDice(input)).toBeNull();
@@ -52,7 +52,7 @@ test.each([
   expect(parseDice(input)).toEqual(expected);
 });
 
-test.each(["2d6kh3", "2d6kh0", "2d6kx1", "2d6k1", "2d6kh1kh1", "1d6+1kh1", "2d6kh1-1"])("rejects %j", (input) => {
+test.each(["2d6kh3", "2d6kh0", "2d6kx1", "2d6k1", "2d6kh1kh1", "1d6+1kh1", "2d3kh1-3"])("rejects %j", (input) => {
   expect(parseDice(input)).toBeNull();
 });
 
@@ -87,4 +87,17 @@ test("keep highest keeps the best, keep lowest the worst; the rest are dropped",
   };
   expect(avg("2d20kh1")).toBeGreaterThan(avg("1d20") + 2);
   expect(avg("2d20kl1")).toBeLessThan(avg("1d20") - 2);
+});
+
+test("a roll can come out to 0 (never below): 1d3-2 deals 0, 0 or 1", () => {
+  expect(parseDice("1d3-2")).toEqual({ count: 1, sides: 3, modifier: -2 });
+  expect(formatDice(parseDice(" 1D3 - 2 ")!)).toBe("1d3-2");
+  expect(diceRange(parseDice("1d3-2")!)).toEqual({ min: 0, max: 1 });
+  const d = parseDice("1d3-2")!;
+  expect([0, 0.5, 0.9].map((x) => roll(d, () => x))).toEqual([
+    { rolls: [1], dropped: [], total: 0 }, // -1 counts as 0
+    { rolls: [2], dropped: [], total: 0 },
+    { rolls: [3], dropped: [], total: 1 },
+  ]);
+  expect(parseDice("2d3kh1-2")).toEqual({ count: 2, sides: 3, modifier: -2, keep: { mode: "h", n: 1 } });
 });

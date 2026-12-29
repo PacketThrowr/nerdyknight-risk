@@ -102,8 +102,12 @@ export async function rollMessage(c: Claim, config: Config, onCardError: (err: u
     : heal
       ? r.amount > 0
         ? `💚 **Healed +${r.amount}**: ${t.name} is at ${r.hpAfter}/${t.maxHp} HP.`
-        : `💚 ${t.name} was already at full HP.`
-      : `🛡️ **${t.name} holds** with **${r.hpAfter}**/${t.maxHp} HP left.`;
+        : r.total === 0
+          ? `💚 Rolled 0: no healing this time. ${t.name} stays at ${r.hpAfter}/${t.maxHp} HP.`
+          : `💚 ${t.name} was already at full HP.`
+      : r.total === 0
+        ? `🛡️ Rolled 0: no damage this time. **${t.name}** stays at **${r.hpAfter}**/${t.maxHp} HP.`
+        : `🛡️ **${t.name} holds** with **${r.hpAfter}**/${t.maxHp} HP left.`;
   const hpLine = r.captured ? `${r.hpBefore} → 0 HP` : `${r.hpBefore} → ${r.hpAfter} / ${t.maxHp} HP`;
   const approver = c.reviewer ? `approved by ${nameOf(c.reviewer)}` : "approved";
   let files: FileUpload[] = [];

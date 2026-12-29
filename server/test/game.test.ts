@@ -340,6 +340,22 @@ test("keep-highest dice: both dice shown, the dropped one struck through; only t
   expect((await ctx.app.inject("/api/events")).json()[0]).toMatchObject({ type: "attack", data: { rolls: [1, 3], dropped: [0], dealt: 3 } });
 });
 
+test("a roll of 0 does nothing, and says so", async () => {
+  ctx = await setupWithUsers({ rng: () => 0 }); // every die rolls 1
+  const w = await world(ctx);
+  const weak = (await w.inj("POST", "/api/admin/tasks", { name: "Weak drop", damage: "1d3-2" })).json();
+  expect(weak.damage).toBe("1d3-2");
+  expect((await w.inj("POST", "/api/admin/tasks", { name: "Useless", damage: "1d2-2" })).statusCode).toBe(400);
+  await start(ctx);
+  const { sub } = await redClaims(ctx, w, weak.id);
+  expect((await approveOnSite(ctx, sub.id)).json()).toMatchObject({ total: 0, amount: 0, hpBefore: 10, hpAfter: 10, captured: false });
+  const roll = await rollIn(ctx, (await claimThread(ctx, sub.id)).thread.id);
+  expect(embedOf(roll.body).description).toContain("Rolled 0: no damage this time. **B** stays at **10**/15 HP.");
+  expect(embedOf(roll.body).fields).toEqual([{ name: "Result", value: "➖ No damage", inline: true }]);
+  expect(await terr(ctx, w.T.B!.id)).toMatchObject({ currentHp: 10, ownerTeamId: null });
+  expect(await points(ctx, w.red.id)).toBe(0);
+});
+
 test("a configured staff role replaces the name rule", async () => {
   ctx = await setupWithUsers();
   const w = await world(ctx);
