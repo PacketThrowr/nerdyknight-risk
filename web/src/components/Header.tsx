@@ -41,7 +41,7 @@ export function Header({ me, route, onLogout }: { me: Me | null | undefined; rou
             </button>
           </>
         ) : (
-          <a className="btn btn-ghost" href="/api/auth/login" title="For game admins. Players use their team's Discord channel.">
+          <a className="btn btn-ghost" href="/api/auth/login" title="For game admins. Players use Discord: /submit in a region's channel.">
             Admin login
           </a>
         )}

@@ -106,6 +106,8 @@ export const territories = pgTable(
     ownerTeamId: uuid("owner_team_id").references(() => teams.id, { onDelete: "set null" }),
     currentHp: integer("current_hp").notNull().default(10),
     capturedAt: timestamp("captured_at", { withTimezone: true }),
+    // The region's Discord channel, shared by all teams: /submit there claims an item against it.
+    discordChannelId: text("discord_channel_id").unique(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
@@ -151,7 +153,8 @@ export const teamMembers = pgTable(
 export const taskGroups = pgTable("task_groups", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull().unique(),
-  regionId: uuid("region_id").references(() => regions.id, { onDelete: "set null" }),
+  // The map region (territory) whose items these are: they damage it, or heal it for its owner.
+  territoryId: uuid("territory_id").references(() => territories.id, { onDelete: "set null" }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -190,9 +193,14 @@ export const submissions = pgTable(
     // Stored under DATA_DIR/screenshots; served only to the submitter and admins.
     screenshot: text("screenshot"),
     source: text("source", { enum: ["web", "discord"] }).notNull().default("web"),
-    // applied: rolled and on the board, waiting for an admin to confirm;
-    // confirmed; rejected (its effects reversed). pending/approved: older rows.
-    status: text("status", { enum: ["applied", "confirmed", "rejected", "pending", "approved"] }).notNull().default("applied"),
+    // pending: waiting for staff; approved: rolled and applied; rejected
+    // (if it had been approved, its effects reversed). applied/confirmed: unused.
+    status: text("status", { enum: ["applied", "confirmed", "rejected", "pending", "approved"] }).notNull().default("pending"),
+    // Where the claim is in Discord: the region channel, its thread, and the
+    // message there with the Approve / Deny buttons.
+    discordChannelId: text("discord_channel_id"),
+    discordThreadId: text("discord_thread_id"),
+    discordMessageId: text("discord_message_id"),
     reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "set null" }),
     reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
     rejectReason: text("reject_reason"),

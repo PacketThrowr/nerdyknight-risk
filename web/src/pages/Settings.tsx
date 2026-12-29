@@ -104,11 +104,43 @@ export function Settings() {
             <ChannelSelect value={s.discord.announceChannelId} channels={discord?.channels ?? []} onChange={(v) => setS({ ...s, discord: { ...s.discord, announceChannelId: v } })} />
           </label>
           <label>
-            Review (new submissions, for admins)
+            Review (a link to each new claim's thread, for staff)
             <ChannelSelect value={s.discord.reviewChannelId} channels={discord?.channels ?? []} onChange={(v) => setS({ ...s, discord: { ...s.discord, reviewChannelId: v } })} />
           </label>
         </div>
-        <p className="hint">Each team's own channel is set in Manage teams.</p>
+        <div className="row">
+          <label>
+            Staff role (approves and denies claims in Discord)
+            <select value={s.discord.staffRoleId ?? ""} onChange={(e) => setS({ ...s, discord: { ...s.discord, staffRoleId: e.target.value || null } })}>
+              <option value="">A role named “staff”</option>
+              {(discord?.roles ?? []).map((r) => (
+                <option key={r.id} value={r.id}>
+                  @{r.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className="hint">Each team's role and own channel are set in Manage teams; each map region's channel in the Map builder.</p>
+        <div className="actions">
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={async () => {
+              setError(null);
+              setSaved(null);
+              try {
+                const r = await api.post<{ created: string[]; error: string | null }>("/api/admin/territories/channels");
+                if (r.error) setError(`Created ${r.created.length}, then stopped at ${r.error}`);
+                else setSaved(r.created.length ? `Created channels for ${r.created.join(", ")}.` : "Every region already has a channel.");
+              } catch (e) {
+                setError(e instanceof ApiError ? e.message : String(e));
+              }
+            }}
+          >
+            Create a channel for every map region
+          </button>
+        </div>
 
         <h3>Captures</h3>
         <label>

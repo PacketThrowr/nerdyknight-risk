@@ -1,22 +1,23 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, fetchBoard, type Region, type Task, type TaskGroup } from "../api";
+import { api, ApiError, fetchBoard, type Task, type TaskGroup, type Territory } from "../api";
 
-// Admins: task groups (e.g. "Corrupted Gauntlet", each optionally tied to a
-// region: its tasks then only damage territories there) and the tasks.
+// Admins: item groups (e.g. "Corrupted Gauntlet"), each belonging to a map
+// region: its items are what players pick from in that region's Discord
+// channel (they damage it, or heal it for its owner). Then the items.
 export function Tasks() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [groups, setGroups] = useState<TaskGroup[]>([]);
-  const [regions, setRegions] = useState<Region[]>([]);
+  const [regions, setRegions] = useState<Territory[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState({ name: "", groupId: "", damage: "1d6" });
-  const [newGroup, setNewGroup] = useState({ name: "", regionId: "" });
+  const [newGroup, setNewGroup] = useState({ name: "", territoryId: "" });
   const [filter, setFilter] = useState<string>("all");
 
   const reload = useCallback(async () => {
     const [t, g, b] = await Promise.all([api.get<Task[]>("/api/admin/tasks"), api.get<TaskGroup[]>("/api/admin/task-groups"), fetchBoard()]);
     setTasks(t);
     setGroups(g);
-    setRegions(b.regions);
+    setRegions(b.territories);
   }, []);
   useEffect(() => {
     reload().catch((e) => setError(String(e.message ?? e)));
@@ -41,8 +42,9 @@ export function Tasks() {
     <div className="page">
       <h1>Manage tasks</h1>
       <p className="hint">
-        Damage is dice: <code>1d6</code>, <code>2d4+1</code>, <code>3d8-2</code>, or a fixed number. Tasks in a group that has a region only damage territories in that
-        region; other tasks count anywhere (still only next to the team's land).
+        Damage is dice: <code>1d6</code>, <code>2d4+1</code>, <code>3d8-2</code>, or a fixed number. A group's items belong to one map region: players pick them in
+        that region's Discord channel, where they damage it (or heal it, for the team that holds it). Items in no region can be claimed in any region a team can
+        attack, but never heal. A form shows at most 25 items.
       </p>
       {error && <div className="notice">{error}</div>}
 
@@ -55,7 +57,7 @@ export function Tasks() {
             <thead>
               <tr>
                 <th>Group</th>
-                <th>Counts in region</th>
+                <th>Map region</th>
                 <th>Tasks</th>
                 <th />
               </tr>
@@ -73,8 +75,8 @@ export function Tasks() {
                     />
                   </td>
                   <td>
-                    <select value={g.regionId ?? ""} onChange={(e) => act(() => api.patch(`/api/admin/task-groups/${g.id}`, { regionId: e.target.value || null }))} aria-label={`${g.name} region`}>
-                      <option value="">Anywhere</option>
+                    <select value={g.territoryId ?? ""} onChange={(e) => act(() => api.patch(`/api/admin/task-groups/${g.id}`, { territoryId: e.target.value || null }))} aria-label={`${g.name} region`}>
+                      <option value="">Any region</option>
                       {regions.map((r) => (
                         <option key={r.id} value={r.id}>
                           {r.name}
@@ -86,7 +88,7 @@ export function Tasks() {
                   <td>
                     <button
                       className="btn-icon"
-                      onClick={() => confirm(`Delete group ${g.name}? Its ${count(g.id)} tasks stay, ungrouped (counting anywhere).`) && act(() => api.del(`/api/admin/task-groups/${g.id}`))}
+                      onClick={() => confirm(`Delete group ${g.name}? Its ${count(g.id)} tasks stay, ungrouped (any region).`) && act(() => api.del(`/api/admin/task-groups/${g.id}`))}
                       aria-label={`Delete ${g.name}`}
                     >
                       ×
@@ -101,15 +103,15 @@ export function Tasks() {
           className="inline-form"
           onSubmit={async (e) => {
             e.preventDefault();
-            if (await act(() => api.post("/api/admin/task-groups", { name: newGroup.name, regionId: newGroup.regionId || null }))) setNewGroup({ name: "", regionId: "" });
+            if (await act(() => api.post("/api/admin/task-groups", { name: newGroup.name, territoryId: newGroup.territoryId || null }))) setNewGroup({ name: "", territoryId: "" });
           }}
         >
           <input value={newGroup.name} onChange={(e) => setNewGroup({ ...newGroup, name: e.target.value })} placeholder="New group (e.g. Corrupted Gauntlet)" required maxLength={80} className="grow" />
-          <select value={newGroup.regionId} onChange={(e) => setNewGroup({ ...newGroup, regionId: e.target.value })} aria-label="New group region">
-            <option value="">Counts anywhere</option>
+          <select value={newGroup.territoryId} onChange={(e) => setNewGroup({ ...newGroup, territoryId: e.target.value })} aria-label="New group region">
+            <option value="">Any region</option>
             {regions.map((r) => (
               <option key={r.id} value={r.id}>
-                Counts in {r.name}
+                {r.name}
               </option>
             ))}
           </select>
@@ -117,7 +119,7 @@ export function Tasks() {
             Add group
           </button>
         </form>
-        {regions.length === 0 && <p className="hint">Regions come from the Map builder.</p>}
+        {regions.length === 0 && <p className="hint">Map regions are drawn in the Map builder.</p>}
       </div>
 
       <form
@@ -186,7 +188,7 @@ export function Tasks() {
 function TaskRow({ task, groups, act }: { task: Task; groups: TaskGroup[]; act: (fn: () => Promise<unknown>) => Promise<boolean> }) {
   const [damage, setDamage] = useState(task.damage);
   useEffect(() => setDamage(task.damage), [task.damage]);
-  const region = groups.find((g) => g.id === task.groupId)?.regionName;
+  const region = groups.find((g) => g.id === task.groupId)?.territoryName;
   return (
     <tr className={task.isActive ? "" : "row-off"}>
       <td>{task.name}</td>

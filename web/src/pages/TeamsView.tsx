@@ -22,14 +22,14 @@ export function TeamsView() {
     <div className="page">
       <h1>Teams</h1>
       <p className="muted">
-        Players: claim tasks with <code>/submit</code> in your team's Discord channel. <code>/targets</code> and <code>/territories</code> show this there too.
+        Players: claim items with <code>/submit</code> in a region's Discord channel. <code>/targets</code> and <code>/territories</code> show this in Discord too.
       </p>
       {ranked.length === 0 && <div className="panel muted">No teams yet.</div>}
       <div className="team-grid">
         {ranked.map((team) => {
           const held = board.territories.filter((t) => t.ownerTeamId === team.id);
-          const targets = [...new Set(held.flatMap((t) => neighbours(t.id)))]
-            .map((id) => byId.get(id)!)
+          // A team with no land may attack any region, to get back in.
+          const targets = (held.length ? [...new Set(held.flatMap((t) => neighbours(t.id)))].map((id) => byId.get(id)!) : board.territories)
             .filter((t) => t && t.ownerTeamId !== team.id)
             .sort((a, b) => a.currentHp - b.currentHp);
           const regions = new Map<string, Territory[]>();
@@ -60,9 +60,9 @@ export function TeamsView() {
                   </div>
                 ))
               )}
-              <h4>Can attack</h4>
+              <h4>Can attack{held.length === 0 && targets.length > 0 ? " (any region: it holds none)" : ""}</h4>
               {targets.length === 0 ? (
-                <p className="muted">Nothing: needs land next to other territories.</p>
+                <p className="muted">Nothing: no other region is next to its land.</p>
               ) : (
                 targets.map((t) => (
                   <HpRow key={t.id} t={t} color={board.teams.find((x) => x.id === t.ownerTeamId)?.color ?? "#8a8f9c"} owner={board.teams.find((x) => x.id === t.ownerTeamId)?.name ?? "unclaimed"} />

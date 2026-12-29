@@ -1,5 +1,5 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { and, asc, eq, ne, or } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, or } from "drizzle-orm";
 import { createWriteStream } from "node:fs";
 import { mkdir, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -13,7 +13,16 @@ import { buildTiles, inspectImage, MapImageError } from "../maps/tiles.js";
 import { activeMap } from "./board.js";
 import { GOD_IDS, GODS } from "../game/gods.js";
 import type { DiscordBot } from "../discord/rest.js";
-import { channelErrorMessage, createTeamChannel, updateTeamChannel } from "../discord/teamChannels.js";
+import {
+  channelErrorMessage,
+  createRegionChannel,
+  createTeamChannel,
+  createTeamRole,
+  roleErrorMessage,
+  updateRegionChannel,
+  updateTeamChannel,
+  updateTeamRole,
+} from "../discord/teamChannels.js";
 import { requireAdmin } from "./guards.js";
 
 const uuid = z.string().uuid();
@@ -28,6 +37,7 @@ const territoryBody = z.object({
   polygon: z.array(z.tuple([z.number().finite(), z.number().finite()])).min(3).max(500),
   baseHp: hp.optional(),
   maxHp: hp.optional(),
+  discordChannelId: z.string().regex(/^\d{17,20}$/, "a Discord channel id").nullable().optional(),
 });
 const teamBody = z.object({
   name,
@@ -35,6 +45,7 @@ const teamBody = z.object({
   // Defaults to the god's colour.
   color: color.optional(),
   discordChannelId: z.string().regex(/^\d{17,20}$/, "a Discord channel id").nullable().optional(),
+  discordRoleId: z.string().regex(/^\d{17,20}$/, "a Discord role id").nullable().optional(),
 });
 const taskBody = z.object({
   name: z.string().trim().min(1).max(120),
@@ -214,6 +225,7 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, bot 
     if (!map || !(await checkTerritory(body, map, null, reply))) return;
     const baseHp = body.baseHp ?? 10;
     const maxHp = body.maxHp ?? Math.max(15, baseHp);
+    if (body.discordChannelId && (await channelTaken(body.discordChannelId, null))) return bad(reply, channelTakenMsg, 409);
     const [row] = await db
       .insert(territories)
       .values({ ...body, polygon: body.polygon.map(([x, y]) => [Math.round(x), Math.round(y)] as [number, number]), mapId: map.id, baseHp, maxHp, currentHp: baseHp })
@@ -233,8 +245,59 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, bot 
     if (body.polygon) set.polygon = body.polygon.map(([x, y]) => [Math.round(x), Math.round(y)] as [number, number]);
     // Unowned territories sit at base HP; editing base HP resets them.
     if (body.baseHp !== undefined && !current.ownerTeamId) set.currentHp = body.baseHp;
+    if (body.discordChannelId && (await channelTaken(body.discordChannelId, current.id))) return bad(reply, channelTakenMsg, 409);
     const [row] = await db.update(territories).set(set).where(eq(territories.id, current.id)).returning();
-    return row;
+    // Keep the region channel's name and topic in step.
+    let channelError: string | null = null;
+    if (row!.discordChannelId && row!.name !== current.name && row!.discordChannelId === current.discordChannelId) {
+      try {
+        await updateRegionChannel(bot, config, row!.discordChannelId, row!);
+      } catch (err) {
+        channelError = channelErrorMessage(err);
+      }
+    }
+    return { ...row, channelError };
+  });
+
+  // A channel is one region's, or one team's: never both, never two.
+  const channelTakenMsg = "That channel is already used by another region or a team.";
+  async function channelTaken(channelId: string, territoryId: string | null) {
+    const [t] = await db.select({ id: territories.id }).from(territories).where(eq(territories.discordChannelId, channelId));
+    if (t && t.id !== territoryId) return true;
+    const [team] = await db.select({ id: teams.id }).from(teams).where(eq(teams.discordChannelId, channelId));
+    return !!team;
+  }
+
+  // (Re)create a region's Discord channel.
+  app.post<{ Params: { id: string } }>("/api/admin/territories/:id/channel", async (req, reply) => {
+    if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
+    const [t] = await db.select().from(territories).where(eq(territories.id, req.params.id));
+    if (!t) return bad(reply, "not_found", 404);
+    try {
+      const id = await createRegionChannel(db, bot, config, t);
+      const [row] = await db.update(territories).set({ discordChannelId: id, updatedAt: new Date() }).where(eq(territories.id, t.id)).returning();
+      return row;
+    } catch (err) {
+      return bad(reply, channelErrorMessage(err), 502);
+    }
+  });
+
+  // A channel for every region on the active map that has none.
+  app.post("/api/admin/territories/channels", async (_req, reply) => {
+    const map = await requireActiveMap(reply);
+    if (!map) return;
+    const rows = await db.select().from(territories).where(and(eq(territories.mapId, map.id), isNull(territories.discordChannelId))).orderBy(asc(territories.name));
+    const created: string[] = [];
+    for (const t of rows) {
+      try {
+        const id = await createRegionChannel(db, bot, config, t);
+        await db.update(territories).set({ discordChannelId: id, updatedAt: new Date() }).where(eq(territories.id, t.id));
+        created.push(t.name);
+      } catch (err) {
+        return { created, error: `${t.name}: ${channelErrorMessage(err)}` };
+      }
+    }
+    return { created, error: null };
   });
 
   app.delete<{ Params: { id: string } }>("/api/admin/territories/:id", async (req, reply) => {
@@ -281,7 +344,10 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, bot 
 
   // Teams with their Discord channels (the public board leaves channels out).
   app.get("/api/admin/teams", async () =>
-    db.select({ id: teams.id, name: teams.name, color: teams.color, god: teams.god, discordChannelId: teams.discordChannelId }).from(teams).orderBy(asc(teams.name)),
+    db
+      .select({ id: teams.id, name: teams.name, color: teams.color, god: teams.god, discordChannelId: teams.discordChannelId, discordRoleId: teams.discordRoleId })
+      .from(teams)
+      .orderBy(asc(teams.name)),
   );
 
   // Creating a team also creates its Discord channel (in the "NerdyKnights
@@ -290,7 +356,10 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, bot 
   app.post("/api/admin/teams", async (req, reply) => {
     const body = parse(teamBody, req.body, reply);
     if (!body) return;
-    const values = { name: body.name, god: body.god, color: body.color ?? GODS[body.god].color, discordChannelId: body.discordChannelId ?? null };
+    const values = { name: body.name, god: body.god, color: body.color ?? GODS[body.god].color, discordChannelId: body.discordChannelId ?? null, discordRoleId: body.discordRoleId ?? null };
+    if (values.discordRoleId && (await roleTaken(values.discordRoleId, null))) return bad(reply, "That role is already another team's.", 409);
+    if (values.discordChannelId && (await db.select().from(territories).where(eq(territories.discordChannelId, values.discordChannelId)))[0])
+      return bad(reply, channelTakenMsg, 409);
     let row;
     try {
       [row] = await db.insert(teams).values(values).onConflictDoNothing({ target: teams.name }).returning();
@@ -307,7 +376,17 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, bot 
         channelError = channelErrorMessage(err);
       }
     }
-    return reply.code(201).send({ ...row, channelError });
+    // ...and its Discord role: players with it are on the team.
+    let roleError: string | null = null;
+    if (!row.discordRoleId) {
+      try {
+        const id = await createTeamRole(bot, config, row);
+        [row] = await db.update(teams).set({ discordRoleId: id }).where(eq(teams.id, row.id)).returning();
+      } catch (err) {
+        roleError = roleErrorMessage(err);
+      }
+    }
+    return reply.code(201).send({ ...row, channelError, roleError });
   });
 
   app.patch<{ Params: { id: string } }>("/api/admin/teams/:id", async (req, reply) => {
@@ -316,6 +395,9 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, bot 
     if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
     const [before] = await db.select().from(teams).where(eq(teams.id, req.params.id));
     if (!before) return bad(reply, "not_found", 404);
+    if (body.discordRoleId && (await roleTaken(body.discordRoleId, before.id))) return bad(reply, "That role is already another team's.", 409);
+    if (body.discordChannelId && (await db.select().from(territories).where(eq(territories.discordChannelId, body.discordChannelId)))[0])
+      return bad(reply, channelTakenMsg, 409);
     let row;
     try {
       [row] = await db.update(teams).set(body).where(eq(teams.id, req.params.id)).returning();
@@ -332,7 +414,35 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, bot 
         channelError = channelErrorMessage(err);
       }
     }
-    return { ...row, channelError };
+    // ...and the role's name and colour.
+    let roleError: string | null = null;
+    if (row!.discordRoleId && (row!.name !== before.name || row!.color !== before.color) && row!.discordRoleId === before.discordRoleId) {
+      try {
+        await updateTeamRole(bot, config, row!.discordRoleId, row!);
+      } catch (err) {
+        roleError = roleErrorMessage(err);
+      }
+    }
+    return { ...row, channelError, roleError };
+  });
+
+  async function roleTaken(roleId: string, teamId: string | null) {
+    const [t] = await db.select({ id: teams.id }).from(teams).where(eq(teams.discordRoleId, roleId));
+    return !!t && t.id !== teamId;
+  }
+
+  // (Re)create a team's Discord role.
+  app.post<{ Params: { id: string } }>("/api/admin/teams/:id/role", async (req, reply) => {
+    if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
+    const [team] = await db.select().from(teams).where(eq(teams.id, req.params.id));
+    if (!team) return bad(reply, "not_found", 404);
+    try {
+      const id = await createTeamRole(bot, config, team);
+      const [row] = await db.update(teams).set({ discordRoleId: id }).where(eq(teams.id, team.id)).returning();
+      return row;
+    } catch (err) {
+      return bad(reply, roleErrorMessage(err), 502);
+    }
   });
 
   // (Re)create a team's channel, e.g. after it was deleted in Discord.
@@ -376,24 +486,25 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, bot 
 
   // ----------------------------------------------------------------- tasks
   // ---------------------------------------------------------- task groups
-  const groupBody = z.object({ name: z.string().trim().min(1).max(80), regionId: uuid.nullable().optional() });
+  // A group's items belong to one map region (territory): they damage it, or heal it for its owner.
+  const groupBody = z.object({ name: z.string().trim().min(1).max(80), territoryId: uuid.nullable().optional() });
 
   app.get("/api/admin/task-groups", async () =>
     db
-      .select({ id: taskGroups.id, name: taskGroups.name, regionId: taskGroups.regionId, regionName: regions.name })
+      .select({ id: taskGroups.id, name: taskGroups.name, territoryId: taskGroups.territoryId, territoryName: territories.name })
       .from(taskGroups)
-      .leftJoin(regions, eq(regions.id, taskGroups.regionId))
+      .leftJoin(territories, eq(territories.id, taskGroups.territoryId))
       .orderBy(asc(taskGroups.name)),
   );
 
-  async function regionExists(id: string | null | undefined) {
-    return !id || !!(await db.select({ id: regions.id }).from(regions).where(eq(regions.id, id)))[0];
+  async function territoryExists(id: string | null | undefined) {
+    return !id || !!(await db.select({ id: territories.id }).from(territories).where(eq(territories.id, id)))[0];
   }
 
   app.post("/api/admin/task-groups", async (req, reply) => {
     const body = parse(groupBody, req.body, reply);
     if (!body) return;
-    if (!(await regionExists(body.regionId))) return bad(reply, "regionId: no such region");
+    if (!(await territoryExists(body.territoryId))) return bad(reply, "territoryId: no such region");
     const [row] = await db.insert(taskGroups).values(body).onConflictDoNothing({ target: taskGroups.name }).returning();
     return row ? reply.code(201).send(row) : bad(reply, "A group with that name already exists.", 409);
   });
@@ -402,7 +513,7 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, bot 
     const body = parse(groupBody.partial(), req.body, reply);
     if (!body) return;
     if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
-    if (!(await regionExists(body.regionId))) return bad(reply, "regionId: no such region");
+    if (!(await territoryExists(body.territoryId))) return bad(reply, "territoryId: no such region");
     try {
       const [row] = await db.update(taskGroups).set(body).where(eq(taskGroups.id, req.params.id)).returning();
       return row ?? bad(reply, "not_found", 404);

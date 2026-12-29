@@ -19,6 +19,7 @@ export async function adminDiscordRoutes(app: FastifyInstance, { config, bot }: 
       bot: null as { id: string; username: string } | null,
       guild: null as { id: string; name: string } | null,
       channels: [] as { id: string; name: string; category: string | null }[],
+      roles: [] as { id: string; name: string; color: string | null }[],
       error: null as string | null,
     };
     if (!bot.configured) return { ...out, error: "DISCORD_BOT_TOKEN isn't set on the server." };
@@ -27,6 +28,11 @@ export async function adminDiscordRoutes(app: FastifyInstance, { config, bot }: 
       if (config.DISCORD_GUILD_ID) {
         out.guild = await bot.guild(config.DISCORD_GUILD_ID);
         out.channels = await bot.textChannels(config.DISCORD_GUILD_ID);
+        // Roles to pick from (not @everyone, not bots' own roles), highest first.
+        out.roles = (await bot.roles(config.DISCORD_GUILD_ID))
+          .filter((r) => r.id !== config.DISCORD_GUILD_ID && !r.managed)
+          .sort((a, b) => b.position - a.position)
+          .map((r) => ({ id: r.id, name: r.name, color: r.color ? `#${r.color.toString(16).padStart(6, "0")}` : null }));
       }
     } catch (err) {
       out.error =

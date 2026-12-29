@@ -52,6 +52,8 @@ export async function loadBoard(db: Db) {
       maxHp: t.maxHp,
       currentHp: t.currentHp,
       ownerTeamId: t.ownerTeamId,
+      // Region channels are shared by every team, so they're public.
+      discordChannelId: t.discordChannelId,
     })),
     links: links.map((l) => [l.aId, l.bId] as [string, string]),
     teams: teamsOut,
@@ -59,6 +61,6 @@ export async function loadBoard(db: Db) {
   };
 }
 
-export async function boardRoutes(app: FastifyInstance, { db }: { db: Db }) {
-  app.get("/api/board", async () => loadBoard(db));
+export async function boardRoutes(app: FastifyInstance, { db, guildId }: { db: Db; guildId?: string }) {
+  app.get("/api/board", async () => ({ ...(await loadBoard(db)), discordGuildId: guildId ?? null }));
 }

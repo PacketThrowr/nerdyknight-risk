@@ -204,6 +204,7 @@ code { background: #222733; padding: 1px 5px; border-radius: 4px; }
 .bad { color: #ff8a8a; font-weight: 600; }
 .team-chip { display: inline-flex; align-items: center; gap: 6px; border-left: 3px solid; padding-left: 6px; }
 .badge-applied { border-color: #f0c36d; color: #f0c36d; }
+.subs .row-actions .btn-sm { font-size: 12px; }
 .badge-confirmed { border-color: #4cd27a; color: #4cd27a; }
 
 /* Public map: scores over the map, and the detail side panel */

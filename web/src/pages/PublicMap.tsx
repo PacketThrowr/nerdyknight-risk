@@ -3,7 +3,7 @@ import { api, fetchBoard, type Board, type GameEvent, type PublicTask, type Team
 import { BoardMap } from "../components/BoardMap";
 import { describeEvent, timeAgo, useLive } from "../live";
 import { GodIcon, godName } from "../gods";
-import { attackersOf, attackTasks, groupTasks, healTasks, ownedBy, targetsOf } from "../rules";
+import { attackersOf, attackTasks, groupTasks, healTasks, landless, ownedBy, targetsOf } from "../rules";
 
 type Selection = { kind: "territory"; id: string; fromTeam?: string } | { kind: "team"; id: string } | null;
 
@@ -210,13 +210,25 @@ function TerritoryPanel(props: {
   const owner = board.teams.find((x) => x.id === t.ownerTeamId);
   const region = board.regions.find((r) => r.id === t.regionId);
   const attackers = attackersOf(board, t);
+  const comeback = landless(board).filter((x) => x.id !== t.ownerTeamId);
   const against = attackTasks(tasks, t);
   const heal = owner ? healTasks(tasks, t) : [];
+  const discord = board.discordGuildId && t.discordChannelId ? `https://discord.com/channels/${board.discordGuildId}/${t.discordChannelId}` : null;
   return (
     <div className="panel detail">
       <PanelHead
         title={t.name}
-        sub={region ? `Region: ${region.name}` : "No region"}
+        sub={
+          <>
+            {region?.name}
+            {region && discord && " · "}
+            {discord && (
+              <a href={discord} target="_blank" rel="noreferrer">
+                Claim items in Discord ↗
+              </a>
+            )}
+          </>
+        }
         color={owner?.color}
         onClose={props.onClose}
         onBack={props.onBack}
@@ -233,8 +245,8 @@ function TerritoryPanel(props: {
       </div>
 
       <h4>⚔️ Can be attacked by</h4>
-      {attackers.length === 0 ? (
-        <p className="muted small">Nobody yet: no other team holds a territory next to it.</p>
+      {attackers.length === 0 && comeback.length === 0 ? (
+        <p className="muted small">Nobody yet: no other team holds a region next to it.</p>
       ) : (
         <ul className="attackers">
           {attackers.map((a) => (
@@ -256,16 +268,24 @@ function TerritoryPanel(props: {
               </span>
             </li>
           ))}
+          {comeback.map((x) => (
+            <li key={x.id} style={{ ["--team" as string]: x.color }}>
+              <button className="link-btn" onClick={() => props.onTeam(x.id)}>
+                <GodIcon god={x.god} size={20} /> <strong>{x.name}</strong>
+              </button>
+              <span className="muted small"> holds no land, so it can attack anywhere</span>
+            </li>
+          ))}
         </ul>
       )}
 
-      <h4>🎯 Tasks that damage it</h4>
-      <TaskList tasks={against} empty="No tasks count against it yet." />
+      <h4>🎯 Items that damage it</h4>
+      <TaskList tasks={against} empty="No items count against it yet." />
 
       {owner && (
         <>
           <h4>💚 {owner.name} heals it with</h4>
-          <TaskList tasks={heal} empty={region ? `No tasks are grouped under ${region.name} yet.` : "It has no region, so it can't be healed."} />
+          <TaskList tasks={heal} empty={`No items belong to ${t.name} yet, so nothing heals it.`} />
         </>
       )}
     </div>
@@ -301,6 +321,7 @@ function TeamPanel(props: { board: Board; team: Team; tasks: PublicTask[]; onClo
       )}
 
       <h4>⚔️ Can attack</h4>
+      {mine.length === 0 && targets.length > 0 && <p className="muted small">It holds no land, so it can attack any region to get back in.</p>}
       {targets.length === 0 ? (
         <p className="muted small">Nothing: it needs land next to other territories.</p>
       ) : (
@@ -325,10 +346,10 @@ function TerritoryRow(props: { t: Territory; tasks: PublicTask[]; verb: "heal" |
           </button>
           <HpBar t={t} />
           <span className="muted small">
-            {props.tasks.length} {props.verb === "heal" ? "heal" : ""} task{props.tasks.length === 1 ? "" : "s"}
+            {props.tasks.length} {props.verb === "heal" ? "heal" : ""} item{props.tasks.length === 1 ? "" : "s"}
           </span>
         </summary>
-        <TaskList tasks={props.tasks} empty={props.verb === "heal" ? "No tasks heal it (it needs region tasks)." : "No tasks count against it."} />
+        <TaskList tasks={props.tasks} empty={props.verb === "heal" ? "No items belong to it, so nothing heals it." : "No items count against it."} />
       </details>
     </li>
   );

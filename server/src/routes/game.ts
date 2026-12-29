@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
-import { events, regions, submissions, taskGroups, tasks } from "../db/schema.js";
+import { events, submissions, taskGroups, tasks, territories } from "../db/schema.js";
 import type { LiveBus } from "../game/bus.js";
 import { SCREENSHOT_MIME, screenshotDir } from "../game/submit.js";
 
@@ -46,7 +46,7 @@ export async function gameRoutes(app: FastifyInstance, { config, db, bus }: { co
     });
   });
 
-  // Public: the active tasks, their damage, and the group and region they count in.
+  // Public: the active items, their dice, their group and the map region (territory) they belong to.
   app.get("/api/tasks", async () => {
     const rows = await db
       .select({
@@ -56,18 +56,18 @@ export async function gameRoutes(app: FastifyInstance, { config, db, bus }: { co
         notes: tasks.notes,
         groupId: taskGroups.id,
         groupName: taskGroups.name,
-        regionId: regions.id,
-        regionName: regions.name,
+        territoryId: territories.id,
+        territoryName: territories.name,
       })
       .from(tasks)
       .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
-      .leftJoin(regions, eq(regions.id, taskGroups.regionId))
+      .leftJoin(territories, eq(territories.id, taskGroups.territoryId))
       .where(eq(tasks.isActive, true))
       .orderBy(sql`${taskGroups.name} nulls last`, asc(tasks.name));
-    return rows.map(({ groupId, groupName, regionId, regionName, ...t }) => ({
+    return rows.map(({ groupId, groupName, territoryId, territoryName, ...t }) => ({
       ...t,
       group: groupId ? { id: groupId, name: groupName! } : null,
-      region: regionId ? { id: regionId, name: regionName! } : null,
+      territory: territoryId ? { id: territoryId, name: territoryName! } : null,
     }));
   });
 

@@ -31,8 +31,12 @@ export const gameSettingsSchema = z.object({
   discord: z.object({
     // Captures and game start/pause are announced here (optional).
     announceChannelId: snowflake.nullable(),
-    // New submissions are posted here for the admins (optional).
+    // New claims are linked here for staff (optional).
     reviewChannelId: snowflake.nullable(),
+    // Members with this role approve or deny claims in Discord. Unset: a role named "staff".
+    staffRoleId: snowflake.nullable().default(null),
+    // Region channels are created in this category (the bot makes one if unset).
+    regionCategoryId: snowflake.nullable().default(null),
     // Team channels are created in this category (the bot makes one if unset).
     teamCategoryId: snowflake.nullable().default(null),
   }),
@@ -44,7 +48,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   regen: { enabled: true, amount: 1, everyMinutes: 60 },
   points: { perCapture: 10, perDamage: 1, perTerritoryPerHour: 1 },
   capture: { hpAfterCapture: "half" },
-  discord: { announceChannelId: null, reviewChannelId: null, teamCategoryId: null },
+  discord: { announceChannelId: null, reviewChannelId: null, teamCategoryId: null, staffRoleId: null, regionCategoryId: null },
 };
 
 // Internal clock for the periodic work, never edited by hand: the last time

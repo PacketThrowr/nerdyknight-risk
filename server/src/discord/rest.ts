@@ -19,7 +19,24 @@ export interface Channel {
 export interface MessagePayload {
   content?: string | null;
   embeds?: Record<string, unknown>[];
-  allowed_mentions?: { parse?: string[]; users?: string[] };
+  components?: Record<string, unknown>[];
+  allowed_mentions?: { parse?: string[]; users?: string[]; roles?: string[] };
+  flags?: number;
+  attachments?: unknown[];
+}
+
+export interface FileUpload {
+  name: string;
+  data: Buffer;
+  type: string;
+}
+
+export interface Role {
+  id: string;
+  name: string;
+  color: number;
+  position: number;
+  managed: boolean;
 }
 
 // The bot's side of Discord's HTTP API: posting messages, listing the
@@ -56,6 +73,20 @@ export class DiscordBot {
     return (text ? JSON.parse(text) : null) as T;
   }
 
+  // A JSON request, or multipart when there are files (payload_json plus
+  // files[n]; embeds show them as attachment://name).
+  private async send<T>(method: string, path: string, payload: MessagePayload, files: FileUpload[] = [], auth = true): Promise<T> {
+    if (!files.length) return this.call<T>(method, path, payload, auth);
+    if (auth && !this.token) throw new DiscordApiError("The bot token isn't set (DISCORD_BOT_TOKEN).", 0);
+    const form = new FormData();
+    form.append("payload_json", JSON.stringify({ ...payload, attachments: files.map((f, id) => ({ id, filename: f.name })) }));
+    files.forEach((f, i) => form.append(`files[${i}]`, new Blob([new Uint8Array(f.data)], { type: f.type }), f.name));
+    const res = await this.fetchImpl(`${API}${path}`, { method, body: form, headers: auth ? { Authorization: `Bot ${this.token}` } : {} });
+    const text = await res.text();
+    if (!res.ok) throw new DiscordApiError(`Discord ${method} ${path}: ${res.status} ${text}`.slice(0, 300), res.status);
+    return (text ? JSON.parse(text) : null) as T;
+  }
+
   me() {
     return this.call<{ id: string; username: string }>("GET", "/users/@me");
   }
@@ -79,6 +110,18 @@ export class DiscordBot {
       .map((c) => ({ id: c.id, name: c.name, category: c.parent_id ? (categories.get(c.parent_id)?.name ?? null) : null }));
   }
 
+  roles(guildId: string) {
+    return this.call<Role[]>("GET", `/guilds/${guildId}/roles`);
+  }
+
+  createRole(guildId: string, body: { name: string; color?: number; mentionable?: boolean }) {
+    return this.call<Role>("POST", `/guilds/${guildId}/roles`, body);
+  }
+
+  editRole(guildId: string, roleId: string, body: { name?: string; color?: number }) {
+    return this.call<Role>("PATCH", `/guilds/${guildId}/roles/${roleId}`, body);
+  }
+
   createChannel(guildId: string, body: { name: string; type: 0 | 4; parent_id?: string | null; topic?: string }) {
     return this.call<{ id: string; name: string; parent_id: string | null }>("POST", `/guilds/${guildId}/channels`, body);
   }
@@ -91,25 +134,31 @@ export class DiscordBot {
     return this.call<{ id: string; name: string; type: number; parent_id: string | null }>("GET", `/channels/${channelId}`);
   }
 
-  postMessage(channelId: string, payload: MessagePayload) {
-    return this.call<{ id: string }>("POST", `/channels/${channelId}/messages`, payload);
+  postMessage(channelId: string, payload: MessagePayload, files: FileUpload[] = []) {
+    return this.send<{ id: string; channel_id: string }>("POST", `/channels/${channelId}/messages`, payload, files);
+  }
+
+  editMessage(channelId: string, messageId: string, payload: MessagePayload) {
+    return this.call<{ id: string }>("PATCH", `/channels/${channelId}/messages/${messageId}`, payload);
+  }
+
+  // A public thread on a message (the thread's id is the message's id in Discord, but use what it returns).
+  startThread(channelId: string, messageId: string, name: string) {
+    return this.call<{ id: string; name: string }>("POST", `/channels/${channelId}/messages/${messageId}/threads`, { name: name.slice(0, 100), auto_archive_duration: 10080 });
   }
 
   registerGuildCommands(guildId: string, commands: unknown[]) {
     return this.call<{ id: string; name: string }[]>("PUT", `/applications/${this.applicationId}/guilds/${guildId}/commands`, commands);
   }
 
-  // Finish a deferred slash-command reply (uses the interaction token, not the
-  // bot token), optionally with files the embeds can show as attachment://name.
-  async editOriginalResponse(interactionToken: string, payload: MessagePayload & { attachments?: unknown[] }, files: { name: string; data: Buffer; type: string }[] = []) {
-    const path = `/webhooks/${this.applicationId}/${interactionToken}/messages/@original`;
-    if (!files.length) return this.call("PATCH", path, payload, false);
-    const form = new FormData();
-    form.append("payload_json", JSON.stringify({ ...payload, attachments: files.map((f, id) => ({ id, filename: f.name })) }));
-    files.forEach((f, i) => form.append(`files[${i}]`, new Blob([new Uint8Array(f.data)], { type: f.type }), f.name));
-    const res = await this.fetchImpl(`${API}${path}`, { method: "PATCH", body: form });
-    if (!res.ok) throw new DiscordApiError(`Discord PATCH ${path}: ${res.status} ${(await res.text()).slice(0, 200)}`, res.status);
-    return res.json();
+  // Finish a deferred interaction reply (uses the interaction token, not the bot token).
+  editOriginalResponse(interactionToken: string, payload: MessagePayload, files: FileUpload[] = []) {
+    return this.send("PATCH", `/webhooks/${this.applicationId}/${interactionToken}/messages/@original`, payload, files, false);
+  }
+
+  // An extra message after the interaction's reply (e.g. an ephemeral error).
+  followUp(interactionToken: string, payload: MessagePayload) {
+    return this.send("POST", `/webhooks/${this.applicationId}/${interactionToken}`, payload, [], false);
   }
 
   async download(url: string, maxBytes: number): Promise<Buffer> {
@@ -121,11 +170,13 @@ export class DiscordBot {
   }
 }
 
-// Invite link for the bot: Manage Channels (to create team channels), View
-// Channels, Send Messages, Embed Links, Attach Files, Read Message History;
-// plus slash commands.
+// Invite link for the bot: Manage Channels (team and region channels),
+// Manage Roles (team roles), View Channels, Send Messages, Embed Links,
+// Attach Files, Read Message History, Create Public Threads and Send
+// Messages in Threads (claim threads); plus slash commands.
+export const BOT_PERMISSIONS = (1n << 4n) | (1n << 10n) | (1n << 11n) | (1n << 14n) | (1n << 15n) | (1n << 16n) | (1n << 28n) | (1n << 35n) | (1n << 38n);
 export function inviteUrl(applicationId: string, guildId?: string) {
-  const perms = (1n << 4n) | (1n << 10n) | (1n << 11n) | (1n << 14n) | (1n << 15n) | (1n << 16n);
+  const perms = BOT_PERMISSIONS;
   const q = new URLSearchParams({ client_id: applicationId, scope: "bot applications.commands", permissions: perms.toString() });
   if (guildId) q.set("guild_id", guildId);
   return `https://discord.com/oauth2/authorize?${q}`;

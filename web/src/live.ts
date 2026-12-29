@@ -24,7 +24,7 @@ export function describeEvent(e: GameEvent): string {
   const d = e.data as Record<string, string | number | null | number[]>;
   switch (e.type) {
     case "submitted":
-      return `${d.player} (${d.team}) claims ${d.task}, attacking ${d.territory}`;
+      return `${d.player} (${d.team}) claims ${d.task} against ${d.territory}, waiting for staff`;
     case "attack":
       return `${d.team} hits ${d.territory} for ${d.dealt} (${d.dice}${Array.isArray(d.rolls) && d.rolls.length ? `: ${d.rolls.join("+")}` : ""}) — ${d.hpAfter} HP left · ${d.player}'s ${d.task}`;
     case "capture":
@@ -32,7 +32,7 @@ export function describeEvent(e: GameEvent): string {
     case "heal":
       return `${d.team} healed ${d.territory} +${d.healed} (${d.dice}${Array.isArray(d.rolls) && d.rolls.length ? `: ${d.rolls.join("+")}` : ""}) — ${d.hpAfter}/${d.maxHp} HP · ${d.player}'s ${d.task}`;
     case "rejected":
-      return `${d.player}'s ${d.task} was denied by an admin and undone: ${d.reason}`;
+      return d.undone ? `${d.player}'s ${d.task} roll was undone by staff: ${d.reason}` : `${d.player}'s ${d.task} claim was denied: ${d.reason}`;
     case "regen":
       return `${d.territories} held territories regenerated ${d.hp} HP`;
     case "game_started":

@@ -4,8 +4,9 @@ import { desc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db } from "../db/client.js";
 import { maps, submissions, tasks, teams, territories, users } from "../db/schema.js";
+import type { Config } from "../config.js";
 import type { LiveBus } from "../game/bus.js";
-import { adminSetTerritory, confirmSubmission, GameError, publish, rejectSubmission, setRunning } from "../game/engine.js";
+import { adminSetTerritory, approveSubmission, GameError, publish, rejectSubmission, setRunning } from "../game/engine.js";
 import { gameSettingsSchema, getSettings, putSettings } from "../game/settings.js";
 import { requireAdmin } from "./guards.js";
 
@@ -24,16 +25,15 @@ async function run<T>(reply: FastifyReply, fn: () => Promise<T>) {
   }
 }
 
-export async function adminGameRoutes(app: FastifyInstance, { db, bus }: { db: Db; bus: LiveBus }) {
+export async function adminGameRoutes(app: FastifyInstance, { db, bus, rng, config }: { db: Db; bus: LiveBus; rng?: () => number; config: Config }) {
   app.addHook("preHandler", requireAdmin);
 
   // ------------------------------------------------------------ submissions
-  // The review queue: submissions already applied to the board, waiting for
-  // an admin to confirm or reject them (?status=applied, the default), or
-  // everything (?status=all).
+  // The review queue: claims waiting for staff (?status=pending, the
+  // default), or everything (?status=all).
   const reviewer = alias(users, "reviewer");
   app.get<{ Querystring: { status?: string } }>("/api/admin/submissions", async (req) => {
-    const status = req.query.status === "all" ? undefined : (req.query.status ?? "applied");
+    const status = req.query.status === "all" ? undefined : (req.query.status ?? "pending");
     const rows = await db
       .select({
         id: submissions.id,
@@ -44,6 +44,7 @@ export async function adminGameRoutes(app: FastifyInstance, { db, bus }: { db: D
         reviewedAt: submissions.reviewedAt,
         rejectReason: submissions.rejectReason,
         revertNote: submissions.revertNote,
+        discordThreadId: submissions.discordThreadId,
         result: submissions.result,
         hasScreenshot: submissions.screenshot,
         player: { id: users.id, name: users.displayName, username: users.username, avatar: users.avatar, discordId: users.discordId },
@@ -58,7 +59,7 @@ export async function adminGameRoutes(app: FastifyInstance, { db, bus }: { db: D
       .innerJoin(tasks, eq(tasks.id, submissions.taskId))
       .leftJoin(territories, eq(territories.id, submissions.territoryId))
       .leftJoin(reviewer, eq(reviewer.id, submissions.reviewedBy))
-      .where(status ? eq(submissions.status, status as "applied") : undefined)
+      .where(status ? eq(submissions.status, status as "pending") : undefined)
       .orderBy(desc(submissions.createdAt))
       .limit(200);
     return {
@@ -66,18 +67,18 @@ export async function adminGameRoutes(app: FastifyInstance, { db, bus }: { db: D
         ...r,
         player: { ...r.player, name: r.player.name ?? r.player.username },
         screenshotUrl: hasScreenshot ? `/api/submissions/${r.id}/screenshot` : null,
+        threadUrl: r.discordThreadId && config.DISCORD_GUILD_ID ? `https://discord.com/channels/${config.DISCORD_GUILD_ID}/${r.discordThreadId}` : null,
       })),
     };
   });
 
-  app.post<{ Params: { id: string } }>("/api/admin/submissions/:id/confirm", async (req, reply) => {
+  // Approve: roll the dice and apply them (the roll also goes to the claim's Discord thread).
+  app.post<{ Params: { id: string } }>("/api/admin/submissions/:id/approve", async (req, reply) => {
     if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
-    return run(reply, async () => {
-      await confirmSubmission(db, { submissionId: req.params.id, reviewerId: req.user!.id, bus });
-      return { ok: true };
-    });
+    return run(reply, async () => (await approveSubmission(db, { submissionId: req.params.id, reviewerId: req.user!.id, rng, bus })).result);
   });
 
+  // Deny a pending claim, or undo an approved one (reversing its roll).
   app.post<{ Params: { id: string } }>("/api/admin/submissions/:id/reject", async (req, reply) => {
     if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
     const body = z.object({ reason: z.string().trim().min(1).max(300) }).safeParse(req.body ?? {});

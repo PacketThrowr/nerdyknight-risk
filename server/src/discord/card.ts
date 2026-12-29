@@ -27,6 +27,8 @@ export interface CardInput {
   captured: boolean;
   defenderName: string | null;
   defenderColor: string | null;
+  // Small print, bottom right (e.g. who approved it).
+  footer?: string;
 }
 
 const W = 960;
@@ -177,7 +179,7 @@ export function cardSvg(c: CardInput, webDir?: string): string {
   ${total.join("\n  ")}
   ${bar.join("\n  ")}
   ${banner.join("\n  ")}
-  <text x="${W - 24}" y="${H - 16}" font-family="${FONT}" font-size="12" fill="#5c6475" text-anchor="end">NerdyKnights Risk · awaiting admin confirmation</text>
+  <text x="${W - 24}" y="${H - 16}" font-family="${FONT}" font-size="12" fill="#5c6475" text-anchor="end">${esc(`NerdyKnights Risk${c.footer ? ` · ${c.footer}` : ""}`)}</text>
 </svg>`;
 }
 

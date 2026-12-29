@@ -1,9 +1,10 @@
 import type { Board, PublicTask, Team, Territory } from "./api";
 
 // The game's targeting rules, mirrored from the server (engine.targetsFor)
-// so the map can explain them: a team attacks territories linked to one it
-// holds; a region's tasks count only in that region; anywhere-tasks count
-// everywhere; a region's tasks heal the team's own land in that region.
+// so the map can explain them: a team attacks regions linked to one it
+// holds (or any region, if it holds none); a region's items count only
+// against that region, and heal it for its owner; items in no region count
+// anywhere.
 
 export function neighbours(board: Board, id: string): string[] {
   const out: string[] = [];
@@ -13,6 +14,9 @@ export function neighbours(board: Board, id: string): string[] {
   }
   return out;
 }
+
+// Teams that hold nothing: they may attack any region.
+export const landless = (board: Board) => board.teams.filter((x) => !board.territories.some((t) => t.ownerTeamId === x.id));
 
 // Who can attack a territory: each team holding a neighbour (other than the owner), with those neighbours.
 export function attackersOf(board: Board, t: Territory): { team: Team; from: Territory[] }[] {
@@ -30,16 +34,17 @@ export function attackersOf(board: Board, t: Territory): { team: Team; from: Ter
 }
 
 // Tasks whose dice count against a territory (attacking it).
-export const attackTasks = (tasks: PublicTask[], t: Territory) => tasks.filter((k) => !k.region || k.region.id === t.regionId);
+export const attackTasks = (tasks: PublicTask[], t: Territory) => tasks.filter((k) => !k.territory || k.territory.id === t.id);
 
 // Tasks its owner can use to heal it.
-export const healTasks = (tasks: PublicTask[], t: Territory) => (t.regionId ? tasks.filter((k) => k.region?.id === t.regionId) : []);
+export const healTasks = (tasks: PublicTask[], t: Territory) => tasks.filter((k) => k.territory?.id === t.id);
 
 export const ownedBy = (board: Board, teamId: string) => board.territories.filter((t) => t.ownerTeamId === teamId);
 
 // Territories a team can attack.
 export function targetsOf(board: Board, teamId: string): Territory[] {
   const mine = new Set(ownedBy(board, teamId).map((t) => t.id));
+  if (!mine.size) return [...board.territories].sort((a, b) => a.currentHp - b.currentHp || a.name.localeCompare(b.name));
   const ids = new Set<string>();
   for (const [a, b] of board.links) {
     if (mine.has(a) && !mine.has(b)) ids.add(b);
@@ -53,7 +58,7 @@ export function groupTasks(tasks: PublicTask[]): { key: string; name: string; re
   const groups = new Map<string, { key: string; name: string; region: string | null; tasks: PublicTask[] }>();
   for (const k of tasks) {
     const key = k.group?.id ?? "_none";
-    const g = groups.get(key) ?? { key, name: k.group?.name ?? "Other tasks", region: k.region?.name ?? null, tasks: [] };
+    const g = groups.get(key) ?? { key, name: k.group?.name ?? "Other tasks", region: k.territory?.name ?? null, tasks: [] };
     g.tasks.push(k);
     groups.set(key, g);
   }

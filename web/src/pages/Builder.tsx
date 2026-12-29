@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { api, ApiError, fetchBoard, type Board, type MapRecord, type Point, type Territory } from "../api";
+import { api, ApiError, fetchBoard, type Board, type DiscordStatus, type MapRecord, type Point, type Territory } from "../api";
 import { BoardMap } from "../components/BoardMap";
 
 type Tool = "select" | "draw" | "link";
@@ -192,6 +192,7 @@ export function Builder() {
             }}
             onUnlink={(otherId) => act(() => api.del("/api/admin/links", { aId: selected.id, bId: otherId }), "Unlinked")}
             onSaveState={(body) => act(() => api.patch(`/api/admin/territories/${selected.id}/state`, body), "Owner/HP saved")}
+            act={act}
           />
         )}
 
@@ -293,6 +294,7 @@ function TerritoryPanel(props: {
   onDelete: () => void;
   onUnlink: (otherId: string) => void;
   onSaveState: (body: { ownerTeamId?: string | null; currentHp?: number }) => void;
+  act: (fn: () => Promise<unknown>, done?: string) => Promise<void>;
 }) {
   const t = props.territory;
   const owner = t.ownerTeamId ? props.board.teams.find((x) => x.id === t.ownerTeamId) : null;
@@ -322,6 +324,7 @@ function TerritoryPanel(props: {
         </button>
       </TerritoryFieldsForm>
       <OwnerControls territory={t} board={props.board} onSave={props.onSaveState} />
+      <RegionChannel territory={t} act={props.act} />
       <h4>Neighbours ({props.neighbours.length})</h4>
       {props.neighbours.length === 0 ? (
         <p className="muted">None yet: use "Link neighbours". Without links nobody can attack it.</p>
@@ -338,6 +341,40 @@ function TerritoryPanel(props: {
         </ul>
       )}
     </div>
+  );
+}
+
+// The region's Discord channel, shared by all teams: /submit there claims its items.
+function RegionChannel({ territory: t, act }: { territory: Territory; act: (fn: () => Promise<unknown>, done?: string) => Promise<void> }) {
+  const [channels, setChannels] = useState<DiscordStatus["channels"] | null>(null);
+  useEffect(() => {
+    api.get<DiscordStatus>("/api/admin/discord").then((d) => setChannels(d.channels), () => setChannels([]));
+  }, []);
+  return (
+    <>
+      <h4>Discord channel</h4>
+      <div className="inline-form">
+        <select
+          value={t.discordChannelId ?? ""}
+          onChange={(e) => act(() => api.patch(`/api/admin/territories/${t.id}`, { discordChannelId: e.target.value || null }), "Channel saved")}
+          aria-label="Region channel"
+          className="grow"
+        >
+          <option value="">None</option>
+          {t.discordChannelId && !channels?.some((c) => c.id === t.discordChannelId) && <option value={t.discordChannelId}>#{t.discordChannelId}</option>}
+          {(channels ?? []).map((c) => (
+            <option key={c.id} value={c.id}>
+              #{c.name}
+              {c.category ? ` (${c.category})` : ""}
+            </option>
+          ))}
+        </select>
+        <button type="button" className="btn btn-ghost" onClick={() => act(() => api.post(`/api/admin/territories/${t.id}/channel`), "Channel created")}>
+          {t.discordChannelId ? "Recreate" : "Create"}
+        </button>
+      </div>
+      <p className="hint">Every team claims {t.name}'s items here with /submit.</p>
+    </>
   );
 }
 

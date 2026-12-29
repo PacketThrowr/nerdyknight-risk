@@ -45,12 +45,20 @@ export interface FakeDiscordUser {
   member: { roles: string[]; nick?: string | null } | null;
 }
 
+export type SentFile = { name: string; type: string; size: number; data: Buffer };
+
 export interface FakeDiscord {
   user: FakeDiscordUser;
   tokenOk?: boolean;
   // What the bot did:
-  messages: { channelId: string; body: Record<string, unknown> }[];
-  replies: { token: string; body: Record<string, unknown>; files?: { name: string; type: string; size: number; data: Buffer }[] }[];
+  messages: { id: string; channelId: string; body: Record<string, unknown>; files?: SentFile[] }[];
+  edits: { channelId: string; messageId: string; body: Record<string, unknown> }[];
+  followUps: { token: string; body: Record<string, unknown> }[];
+  threads: { id: string; channelId: string; messageId: string; name: string }[];
+  roles: { id: string; name: string; color: number; position: number; managed: boolean }[];
+  canManageRoles?: boolean;
+  nextRoleId?: number;
+  replies: { token: string; body: Record<string, unknown>; files?: SentFile[] }[];
   commands: unknown[] | null;
   channels: { id: string; name: string; type: number; parent_id: string | null; position: number; topic?: string }[];
   canManageChannels?: boolean;
@@ -64,6 +72,14 @@ export function fakeDiscordState(user: FakeDiscordUser): FakeDiscord {
     user,
     messages: [],
     replies: [],
+    edits: [],
+    followUps: [],
+    threads: [],
+    roles: [
+      { id: GUILD, name: "@everyone", color: 0, position: 0, managed: false },
+      { id: STAFF_ROLE, name: "Staff", color: 0, position: 5, managed: false },
+      { id: "800000000000000099", name: "NerdyKnights Risk", color: 0, position: 9, managed: true },
+    ],
     commands: null,
     channels: [
       { id: "900000000000000001", name: "Teams", type: 4, parent_id: null, position: 1 },
@@ -84,7 +100,16 @@ export function fakeDiscord(state: FakeDiscord | { user: FakeDiscordUser; tokenO
     const method = (init?.method ?? "GET").toUpperCase();
     const auth = String((init?.headers as Record<string, string> | undefined)?.Authorization ?? "");
     const isJson = String((init?.headers as Record<string, string> | undefined)?.["Content-Type"] ?? "").includes("json");
-    const body = init?.body && isJson ? JSON.parse(String(init.body)) : undefined;
+    let body = init?.body && isJson ? JSON.parse(String(init.body)) : undefined;
+    // Messages with files come as multipart: payload_json plus files[n].
+    let files: SentFile[] | undefined;
+    if (init?.body instanceof FormData) {
+      files = [];
+      for (const [k, v] of init.body.entries()) {
+        if (k.startsWith("files[") && v instanceof Blob) files.push({ name: (v as File).name, type: v.type, size: v.size, data: Buffer.from(await v.arrayBuffer()) });
+      }
+      body = JSON.parse(String(init.body.get("payload_json")));
+    }
     const json = (status: number, b: unknown) => new Response(JSON.stringify(b), { status, headers: { "Content-Type": "application/json" } });
     // Attachments (Discord's CDN).
     if (s.attachments?.has(url)) return new Response(new Uint8Array(s.attachments.get(url)!), { status: 200 });
@@ -120,23 +145,48 @@ export function fakeDiscord(state: FakeDiscord | { user: FakeDiscordUser; tokenO
     }
     const msg = /\/channels\/(\d+)\/messages$/.exec(url);
     if (msg && method === "POST") {
-      s.messages.push({ channelId: msg[1]!, body });
-      return json(200, { id: String(s.messages.length) });
+      const id = String(900000000000000000n + BigInt(s.messages.length + 1));
+      s.messages.push({ id, channelId: msg[1]!, body, files });
+      return json(200, { id, channel_id: msg[1] });
+    }
+    const thread = /\/channels\/(\d+)\/messages\/(\d+)\/threads$/.exec(url);
+    if (thread && method === "POST") {
+      const id = String(950000000000000000n + BigInt(s.threads.length + 1));
+      s.threads.push({ id, channelId: thread[1]!, messageId: thread[2]!, name: body.name });
+      s.channels.push({ id, name: body.name, type: 11, parent_id: thread[1]!, position: 0 });
+      return json(201, { id, name: body.name });
+    }
+    const edit = /\/channels\/(\d+)\/messages\/(\d+)$/.exec(url);
+    if (edit && method === "PATCH") {
+      s.edits.push({ channelId: edit[1]!, messageId: edit[2]!, body });
+      return json(200, { id: edit[2] });
     }
     const hook = /\/webhooks\/\d+\/([^/]+)\/messages\/@original$/.exec(url);
     if (hook && method === "PATCH") {
-      // A reply with files comes as multipart: payload_json plus files[n].
-      if (init?.body instanceof FormData) {
-        const form = init.body;
-        const files: { name: string; type: string; size: number; data: Buffer }[] = [];
-        for (const [k, v] of form.entries()) {
-          if (k.startsWith("files[") && v instanceof Blob) files.push({ name: (v as File).name, type: v.type, size: v.size, data: Buffer.from(await v.arrayBuffer()) });
-        }
-        s.replies.push({ token: hook[1]!, body: JSON.parse(String(form.get("payload_json"))), files });
-        return json(200, {});
-      }
-      s.replies.push({ token: hook[1]!, body });
+      s.replies.push({ token: hook[1]!, body, files });
       return json(200, {});
+    }
+    const follow = /\/webhooks\/\d+\/([^/]+)$/.exec(url);
+    if (follow && method === "POST") {
+      s.followUps.push({ token: follow[1]!, body });
+      return json(200, { id: "1" });
+    }
+    // Roles: listed, and the bot makes team roles.
+    if (url.endsWith(`/guilds/${GUILD}/roles`) && method === "GET") return json(200, s.roles);
+    if (url.endsWith(`/guilds/${GUILD}/roles`) && method === "POST") {
+      if (s.canManageRoles === false) return json(403, { message: "Missing Permissions" });
+      s.nextRoleId = (s.nextRoleId ?? 0) + 1;
+      const role = { id: String(810000000000000000n + BigInt(s.nextRoleId)), name: body.name, color: body.color ?? 0, position: 1, managed: false };
+      s.roles.push(role);
+      return json(200, role);
+    }
+    const role = new RegExp(`/guilds/${GUILD}/roles/(\\d+)$`).exec(url);
+    if (role && method === "PATCH") {
+      const r = s.roles.find((x) => x.id === role[1]);
+      if (!r) return json(404, { message: "Unknown Role" });
+      if (s.canManageRoles === false) return json(403, { message: "Missing Permissions" });
+      Object.assign(r, body);
+      return json(200, r);
     }
     if (url.endsWith(`/applications/${APP_ID}/guilds/${GUILD}/commands`) && method === "PUT") {
       s.commands = body;
@@ -200,6 +250,7 @@ export async function setupWithUsers(opts: { rng?: () => number } = {}) {
 }
 
 // A player as Discord would describe them in an interaction.
+export const STAFF_ROLE = "800000000000000001";
 export const PLAYER = { id: "700000000000000001", username: "player", global_name: "Player One" };
 export const RIVAL = { id: "700000000000000002", username: "rival", global_name: null };
 
@@ -222,6 +273,18 @@ export function signedInteraction(body: unknown, opts: { timestamp?: number; bad
 }
 
 let tokenSeq = 0;
+// Any interaction from a member with these roles.
+export function interaction(type: number, channelId: string, user: { id: string; username: string; global_name?: string | null }, roles: string[], data: Record<string, unknown>) {
+  return {
+    type,
+    token: `itok-${++tokenSeq}`,
+    channel_id: channelId,
+    guild_id: GUILD,
+    member: { nick: null, roles, permissions: "0", user: { ...user, avatar: null } },
+    data,
+  };
+}
+
 export function slash(
   name: string,
   channelId: string,

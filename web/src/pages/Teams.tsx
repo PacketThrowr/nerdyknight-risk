@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, type AdminTeam, type AdminUser, type DiscordStatus } from "../api";
 import { GODS, GodIcon, type God } from "../gods";
 
-// Admins: teams (name, god, colour) and their Discord channels. Adding a team
-// creates its channel. Players join a team by using /submit in its channel.
+// Admins: teams (name, god, colour), their Discord roles and channels.
+// Adding a team creates both. A player's team is the team role they have.
 export function Teams() {
   const [teams, setTeams] = useState<AdminTeam[]>([]);
   const [users, setUsers] = useState<AdminUser[]>([]);
@@ -33,9 +33,10 @@ export function Teams() {
     setError(null);
     setInfo(null);
     try {
-      const r = (await fn()) as { channelError?: string | null } | undefined;
+      const r = (await fn()) as { channelError?: string | null; roleError?: string | null } | undefined;
       await reload();
-      if (r?.channelError) setError(`Saved, but the Discord channel: ${r.channelError}`);
+      const problems = [r?.roleError && `the Discord role: ${r.roleError}`, r?.channelError && `the Discord channel: ${r.channelError}`].filter(Boolean);
+      if (problems.length) setError(`Saved, but ${problems.join("; ")}`);
       else if (done) setInfo(done);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
@@ -43,6 +44,7 @@ export function Teams() {
   };
 
   const channelName = (id: string | null) => discord?.channels.find((c) => c.id === id)?.name;
+  const roles = discord?.roles ?? [];
   const players = users.filter((u) => !u.isAdmin || u.teamId);
 
   return (
@@ -60,7 +62,7 @@ export function Teams() {
             const r = await api.post<AdminTeam>("/api/admin/teams", { name, god, color });
             setName("");
             return r;
-          }, `Team created, with its Discord channel.`);
+          }, `Team created, with its Discord role and channel.`);
           setBusy(false);
         }}
       >
@@ -99,10 +101,13 @@ export function Teams() {
         </label>
         <div className="actions">
           <button className="btn btn-primary" type="submit" disabled={busy}>
-            {busy ? "Creating…" : "Create team and channel"}
+            {busy ? "Creating…" : "Create team, role and channel"}
           </button>
         </div>
-        <p className="hint">The bot creates a channel for the team in the "NerdyKnights Risk" category and links it: /submit only works there, and the team's rolls and results are posted there. Set who can see it with the category's permissions in Discord.</p>
+        <p className="hint">
+          The bot creates a Discord role for the team (give it to the team's players: that's how the bot knows their team) and a private-to-set-up channel in the
+          "NerdyKnights Risk" category for the team's own chat and news (like losing a region). Claims happen in the shared region channels.
+        </p>
       </form>
 
       <div className="panel">
@@ -116,7 +121,8 @@ export function Teams() {
                 <th>God</th>
                 <th>Team</th>
                 <th>Colour</th>
-                <th>Discord channel</th>
+                <th>Discord role</th>
+                <th>Team channel</th>
                 <th />
               </tr>
             </thead>
@@ -146,6 +152,28 @@ export function Teams() {
                   </td>
                   <td>
                     <input type="color" value={t.color} onChange={(e) => act(() => api.patch(`/api/admin/teams/${t.id}`, { color: e.target.value }))} aria-label={`${t.name} colour`} />
+                  </td>
+                  <td>
+                    <div className="inline-form">
+                      <select
+                        value={t.discordRoleId ?? ""}
+                        onChange={(e) => act(() => api.patch(`/api/admin/teams/${t.id}`, { discordRoleId: e.target.value || null }), "Role saved.")}
+                        aria-label={`${t.name} role`}
+                      >
+                        <option value="">No role</option>
+                        {t.discordRoleId && !roles.some((r) => r.id === t.discordRoleId) && <option value={t.discordRoleId}>@{t.discordRoleId}</option>}
+                        {roles.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            @{r.name}
+                          </option>
+                        ))}
+                      </select>
+                      {!t.discordRoleId && (
+                        <button className="btn btn-ghost btn-sm" onClick={() => act(() => api.post(`/api/admin/teams/${t.id}/role`), "Role created.")}>
+                          Create role
+                        </button>
+                      )}
+                    </div>
                   </td>
                   <td>
                     {t.discordChannelId ? (
@@ -178,7 +206,7 @@ export function Teams() {
 
       <div className="panel">
         <h3>Players</h3>
-        <p className="hint">Players appear after their first /submit, on the team whose channel they used. Change a team here only to correct a mistake.</p>
+        <p className="hint">Players appear after their first claim, on the team whose role they have. Their Discord role decides their team; change it here only to correct the website's list.</p>
         {players.length === 0 ? (
           <p className="muted">Nobody yet.</p>
         ) : (

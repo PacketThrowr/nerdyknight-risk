@@ -3,11 +3,12 @@ import { api, ApiError, type AdminSubmission } from "../api";
 import { GodIcon } from "../gods";
 import { timeAgo, useLive } from "../live";
 
-// Admins: every roll from Discord is already on the board. Check the
-// screenshot, then confirm it, or deny it (which undoes the HP and points).
+// Admins: claims from Discord. Staff usually decide them in each claim's
+// Discord thread; this page does the same: approve (the dice are rolled and
+// the roll is posted in the thread) or deny. An approved roll can be undone.
 export function Submissions() {
   const [rows, setRows] = useState<AdminSubmission[]>([]);
-  const [show, setShow] = useState<"applied" | "all">("applied");
+  const [show, setShow] = useState<"pending" | "all">("pending");
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
   const [denying, setDenying] = useState<string | null>(null);
@@ -33,19 +34,20 @@ export function Submissions() {
       setError(e instanceof ApiError ? e.message : String(e));
     }
   };
-  const waiting = rows.filter((s) => s.status === "applied").length;
+  const waiting = rows.filter((s) => s.status === "pending").length;
 
   return (
     <div className="page page-wide">
       <h1>Submissions</h1>
       <p className="muted">
-        Rolls from Discord go on the board straight away. Confirm the ones whose screenshot checks out; denying one undoes its damage or healing (and a
+        Claims from the region channels in Discord. Staff can decide them in the claim's thread or here: <strong>Approve &amp; roll</strong> rolls the dice and posts
+        the roll card in the thread; <strong>Deny</strong> tells the player why. <strong>Undo</strong> on an approved roll reverses its damage or healing (and a
         capture) and takes back its points.
       </p>
       {error && <div className="notice">{error}</div>}
       <div className="tabs" role="tablist">
-        <button role="tab" aria-selected={show === "applied"} className={show === "applied" ? "active" : ""} onClick={() => setShow("applied")}>
-          To confirm{show === "applied" ? ` (${waiting})` : ""}
+        <button role="tab" aria-selected={show === "pending"} className={show === "pending" ? "active" : ""} onClick={() => setShow("pending")}>
+          To review{show === "pending" ? ` (${waiting})` : ""}
         </button>
         <button role="tab" aria-selected={show === "all"} className={show === "all" ? "active" : ""} onClick={() => setShow("all")}>
           All
@@ -53,7 +55,7 @@ export function Submissions() {
       </div>
       {rows.length === 0 ? (
         <div className="panel">
-          <p className="muted">{show === "applied" ? "Nothing to confirm. New rolls appear here as they come in." : "No submissions yet."}</p>
+          <p className="muted">{show === "pending" ? "Nothing to review. New claims appear here as they come in." : "No claims yet."}</p>
         </div>
       ) : (
         <div className="panel table-wrap">
@@ -112,7 +114,7 @@ export function Submissions() {
                           <div className="muted small">{r.rolls.length ? `rolled ${r.rolls.join(", ")}` : "flat"}</div>
                         </>
                       ) : (
-                        "—"
+                        <span className="dice-chip">🎲 {s.task.damage}</span>
                       )}
                     </td>
                     <td>
@@ -127,12 +129,24 @@ export function Submissions() {
                           {r.captured && <div className="badge badge-bad">captured · now {r.hpAfter} HP</div>}
                           {r.kind === "heal" && <div className="muted small">heal</div>}
                         </>
+                      ) : s.territory ? (
+                        <span className="muted">
+                          now {s.territory.currentHp}/{s.territory.maxHp}
+                          {s.territory.ownerTeamId === s.team.id && <div className="small">their own: heal</div>}
+                        </span>
                       ) : (
                         "—"
                       )}
                     </td>
                     <td>
-                      <span className={`badge badge-${s.status}`}>{s.status === "applied" ? "to confirm" : s.status}</span>
+                      <span className={`badge badge-${s.status}`}>{s.status === "pending" ? "to review" : s.status}</span>
+                      {s.threadUrl && (
+                        <div className="small">
+                          <a href={s.threadUrl} target="_blank" rel="noreferrer">
+                            Discord thread ↗
+                          </a>
+                        </div>
+                      )}
                       {s.status === "rejected" && s.rejectReason && <div className="muted small">{s.rejectReason}</div>}
                       {s.revertNote && <div className="warn small">{s.revertNote}</div>}
                       {s.reviewedAt && (
@@ -142,7 +156,7 @@ export function Submissions() {
                       )}
                     </td>
                     <td className="row-actions">
-                      {s.status === "applied" &&
+                      {(s.status === "pending" || s.status === "approved") &&
                         (denying === s.id ? (
                           <form
                             className="inline-form"
@@ -151,9 +165,9 @@ export function Submissions() {
                               void act(() => api.post(`/api/admin/submissions/${s.id}/reject`, { reason }));
                             }}
                           >
-                            <input autoFocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why? (sent to the team)" required maxLength={300} />
+                            <input autoFocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why? (the player sees it)" required maxLength={300} />
                             <button className="btn btn-danger" type="submit">
-                              Deny &amp; undo
+                              {s.status === "approved" ? "Undo roll" : "Deny"}
                             </button>
                             <button className="btn" type="button" onClick={() => setDenying(null)}>
                               Cancel
@@ -161,17 +175,19 @@ export function Submissions() {
                           </form>
                         ) : (
                           <>
-                            <button className="btn btn-primary" onClick={() => void act(() => api.post(`/api/admin/submissions/${s.id}/confirm`, {}))}>
-                              Confirm
-                            </button>
+                            {s.status === "pending" && (
+                              <button className="btn btn-primary" onClick={() => void act(() => api.post(`/api/admin/submissions/${s.id}/approve`, {}))}>
+                                Approve &amp; roll
+                              </button>
+                            )}
                             <button
-                              className="btn btn-danger"
+                              className={s.status === "pending" ? "btn btn-danger" : "btn btn-ghost btn-sm"}
                               onClick={() => {
                                 setDenying(s.id);
                                 setReason("");
                               }}
                             >
-                              Deny
+                              {s.status === "pending" ? "Deny" : "Undo"}
                             </button>
                           </>
                         ))}

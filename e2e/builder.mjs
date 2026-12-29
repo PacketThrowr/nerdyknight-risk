@@ -80,7 +80,7 @@ await page.goto(BASE + "/#/manage-teams");
 await page.fill('input[placeholder^="e.g."]', "Red Knights");
 await page.click('button.god-choice:has-text("Zamorak")');
 log("colour from god:", await page.locator('.color-field input[type="color"]').inputValue());
-await page.click('button:has-text("Create team and channel")');
+await page.click('button:has-text("Create team, role and channel")');
 await page.waitForSelector('.table input[aria-label="Red Knights name"]');
 log("channel notice:", (await page.locator(".notice").first().innerText()).slice(0, 90));
 await page.selectOption('select[aria-label="Knight Player\'s team"]', { label: "Red Knights" });
@@ -88,10 +88,10 @@ await page.waitForTimeout(500);
 log("team members:", (await (await fetch(BASE + "/api/board")).json()).teams.map((t) => `${t.name}:${t.god}:${t.members}`));
 await page.screenshot({ path: `${OUT}/teams.png` });
 
-// 4. Tasks: a group tied to the Misthalin region, a task in it, and a bad one.
+// 4. Items: a group belonging to the Lumbridge map region, an item in it, and a bad one.
 await page.goto(BASE + "/#/manage-tasks");
 await page.fill('input[placeholder^="New group"]', "Slayer");
-await page.selectOption('select[aria-label="New group region"]', { label: "Counts in Misthalin" });
+await page.selectOption('select[aria-label="New group region"]', { label: "Lumbridge" });
 await page.click('button:has-text("Add group")');
 await page.waitForSelector('input[aria-label="Slayer name"]');
 await page.fill('input[placeholder^="Task"]', "Abyssal whip drop");
@@ -104,7 +104,7 @@ await page.fill('input[placeholder="Damage"]', "lots");
 await page.click('button:has-text("Add task")');
 await page.waitForSelector(".notice", { timeout: 5000 });
 log("task error shown:", await page.locator(".notice").innerText());
-log("groups:", (await api("/api/admin/task-groups")).map((g) => `${g.name}→${g.regionName}`), "| tasks:", (await api("/api/admin/tasks")).map((t) => `${t.name}=${t.damage}`));
+log("groups:", (await api("/api/admin/task-groups")).map((g) => `${g.name}→${g.territoryName}`), "| tasks:", (await api("/api/admin/tasks")).map((t) => `${t.name}=${t.damage}`));
 await page.screenshot({ path: `${OUT}/tasks.png` });
 
 // 5. Public map now shows territories and the team legend.

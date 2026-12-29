@@ -1,6 +1,6 @@
 import { and, eq, isNotNull, lt, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { events, maps, points, regions, submissions, taskGroups, tasks, teams, territories, territoryLinks, users, type SubmissionResult } from "../db/schema.js";
+import { events, maps, points, submissions, taskGroups, tasks, teams, territories, territoryLinks, users, type SubmissionResult } from "../db/schema.js";
 import { formatDice, parseDice, roll } from "./dice.js";
 import { getClock, getSettings, putClock, putSettings, type GameSettings } from "./settings.js";
 import type { LiveBus } from "./bus.js";
@@ -29,38 +29,57 @@ export function publish(bus: LiveBus | undefined, written: (typeof events.$infer
 
 // ------------------------------------------------------------------ targets
 
-// The region a task counts in: its group's region, or null (anywhere).
-export async function taskRegion(db: DbOrTx, taskId: string): Promise<{ id: string; name: string } | null> {
+// The map region (territory) a task's items belong to, or null (anywhere).
+export async function taskTerritory(db: DbOrTx, taskId: string): Promise<{ id: string; name: string } | null> {
   const [row] = await db
-    .select({ id: regions.id, name: regions.name })
+    .select({ id: territories.id, name: territories.name })
     .from(tasks)
     .innerJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
-    .innerJoin(regions, eq(regions.id, taskGroups.regionId))
+    .innerJoin(territories, eq(territories.id, taskGroups.territoryId))
     .where(eq(tasks.id, taskId));
   return row ?? null;
 }
 
+// How many territories a team holds on the active map.
+export async function heldCount(db: DbOrTx, teamId: string) {
+  const [row] = await db
+    .select({ n: sql<number>`count(*)::int` })
+    .from(territories)
+    .innerJoin(maps, and(eq(maps.id, territories.mapId), eq(maps.isActive, true)))
+    .where(eq(territories.ownerTeamId, teamId));
+  return row?.n ?? 0;
+}
+
 // What a team can do with a task:
 // - attack: territories on the active map that aren't its own and are linked
-//   to one it holds; with a region task, only those in that region.
-// - heal: its own territories in the task's region (region tasks only).
+//   to one it holds. A team that holds nothing may attack anywhere (to get
+//   back into the game). A region's items only count against that region.
+// - heal: its own territory, with that region's items.
 export async function targetsFor(db: DbOrTx, teamId: string, taskId?: string): Promise<{ attack: string[]; heal: string[] }> {
-  const region = taskId ? await taskRegion(db, taskId) : null;
-  const attack = await db.execute<{ id: string }>(sql`
-    select distinct t.id
-    from ${territories} t
-    join ${maps} m on m.id = t.map_id and m.is_active
-    join ${territoryLinks} l on l.a_id = t.id or l.b_id = t.id
-    join ${territories} mine on mine.id = case when l.a_id = t.id then l.b_id else l.a_id end
-    where mine.owner_team_id = ${teamId}
-      and t.owner_team_id is distinct from ${teamId}
-      ${region ? sql`and t.region_id = ${region.id}` : sql``}
-  `);
-  const heal = region
+  const home = taskId ? await taskTerritory(db, taskId) : null;
+  const anywhere = (await heldCount(db, teamId)) === 0;
+  const attack = anywhere
     ? await db.execute<{ id: string }>(sql`
         select t.id from ${territories} t
         join ${maps} m on m.id = t.map_id and m.is_active
-        where t.owner_team_id = ${teamId} and t.region_id = ${region.id}
+        where t.owner_team_id is distinct from ${teamId}
+          ${home ? sql`and t.id = ${home.id}` : sql``}
+      `)
+    : await db.execute<{ id: string }>(sql`
+        select distinct t.id
+        from ${territories} t
+        join ${maps} m on m.id = t.map_id and m.is_active
+        join ${territoryLinks} l on l.a_id = t.id or l.b_id = t.id
+        join ${territories} mine on mine.id = case when l.a_id = t.id then l.b_id else l.a_id end
+        where mine.owner_team_id = ${teamId}
+          and t.owner_team_id is distinct from ${teamId}
+          ${home ? sql`and t.id = ${home.id}` : sql``}
+      `);
+  const heal = home
+    ? await db.execute<{ id: string }>(sql`
+        select t.id from ${territories} t
+        join ${maps} m on m.id = t.map_id and m.is_active
+        where t.owner_team_id = ${teamId} and t.id = ${home.id}
       `)
     : [];
   return { attack: attack.map((r) => r.id), heal: heal.map((r) => r.id) };
@@ -72,16 +91,15 @@ export async function validTargetIds(db: DbOrTx, teamId: string, taskId?: string
   return [...t.attack, ...t.heal];
 }
 
-// Why a team can't target a territory with a task, in words (null = it can).
-export async function targetProblem(db: DbOrTx, teamId: string, taskId: string, target: { id: string; name: string; ownerTeamId: string | null; regionId: string | null }) {
-  const region = await taskRegion(db, taskId);
+// Why a team can't use a task on a region, in words (null = it can).
+export async function targetProblem(db: DbOrTx, teamId: string, taskId: string, target: { id: string; name: string; ownerTeamId: string | null }) {
+  const home = await taskTerritory(db, taskId);
   if (target.ownerTeamId === teamId) {
-    if (!region) return `${target.name} already belongs to this team. Only tasks from a region's group can heal your own land.`;
-    if (target.regionId !== region.id) return `That task heals only your land in ${region.name}, and ${target.name} isn't there.`;
+    if (!home || home.id !== target.id) return `${target.name} already belongs to your team. Only ${target.name}'s own items heal it.`;
     return null;
   }
-  if (region && target.regionId !== region.id) return `That task only counts against territories in ${region.name}, and ${target.name} isn't there. Pick a target in ${region.name}.`;
-  if (!(await validTargetIds(db, teamId, taskId)).includes(target.id)) return `${target.name} isn't next to any territory this team holds. Pick another target.`;
+  if (home && home.id !== target.id) return `That item belongs to ${home.name}, so it only counts there.`;
+  if (!(await validTargetIds(db, teamId, taskId)).includes(target.id)) return `${target.name} isn't next to any region your team holds.`;
   return null;
 }
 
@@ -93,13 +111,13 @@ export function hpAfterCapture(rule: GameSettings["capture"]["hpAfterCapture"], 
 
 // ------------------------------------------------------ applying a submission
 
-// Rolls a submission's dice and applies them straight away: damage (capture
-// at 0 HP) or, on the team's own land, healing up to max HP. Admins then
-// confirm it or reject it (which reverses it). Runs inside the caller's
-// transaction, with the territory row locked.
-export async function applySubmission(tx: Tx, opts: { submissionId: string; rng?: () => number; settings: GameSettings }) {
+// Approving a claim rolls its dice and applies them: damage (capture at 0
+// HP) or, on the team's own region, healing up to max HP. Runs inside the
+// caller's transaction, with the submission and territory rows locked.
+export async function applySubmission(tx: Tx, opts: { submissionId: string; reviewerId: string; rng?: () => number; settings: GameSettings }) {
   const [sub] = await tx.select().from(submissions).where(eq(submissions.id, opts.submissionId)).for("update");
   if (!sub) throw new GameError("No such submission.", 404);
+  if (sub.status !== "pending") throw new GameError(`That claim was already ${sub.status}.`);
   if (!sub.territoryId) throw new GameError("Pick a territory.");
   const [target] = await tx.select().from(territories).where(eq(territories.id, sub.territoryId)).for("update");
   if (!target) throw new GameError("That territory no longer exists.");
@@ -142,7 +160,7 @@ export async function applySubmission(tx: Tx, opts: { submissionId: string; rng?
     previousOwnerTeamId: target.ownerTeamId,
     previousCapturedAt: target.capturedAt ? target.capturedAt.toISOString() : null,
   };
-  await tx.update(submissions).set({ status: "applied", result }).where(eq(submissions.id, sub.id));
+  await tx.update(submissions).set({ status: "approved", result, reviewedBy: opts.reviewerId, reviewedAt: new Date() }).where(eq(submissions.id, sub.id));
 
   const ledger: (typeof points.$inferInsert)[] = [];
   if (kind === "attack" && opts.settings.points.perDamage > 0 && amount > 0)
@@ -169,29 +187,26 @@ export async function applySubmission(tx: Tx, opts: { submissionId: string; rng?
 
 // ------------------------------------------------------------ admin review
 
-export async function confirmSubmission(db: Db, opts: { submissionId: string; reviewerId: string; bus?: LiveBus }) {
-  const written = await db.transaction(async (tx) => {
-    const [sub] = await tx.select().from(submissions).where(eq(submissions.id, opts.submissionId)).for("update");
-    if (!sub) throw new GameError("No such submission.", 404);
-    if (sub.status !== "applied") throw new GameError(`That submission was already ${sub.status}.`);
-    await tx.update(submissions).set({ status: "confirmed", reviewedBy: opts.reviewerId, reviewedAt: new Date() }).where(eq(submissions.id, sub.id));
-    return [];
-  });
-  publish(opts.bus, written);
+export async function approveSubmission(db: Db, opts: { submissionId: string; reviewerId: string; rng?: () => number; bus?: LiveBus }) {
+  const settings = await getSettings(db);
+  const out = await db.transaction((tx) => applySubmission(tx, { ...opts, settings }));
+  publish(opts.bus, out.written);
+  return out;
 }
 
-// Rejecting an applied submission reverses it: damage given back, healing
-// taken away, a capture handed back (if the territory hasn't changed hands
-// since), and its points removed.
+// Denying a pending claim just closes it. Undoing an approved one reverses
+// it: damage given back, healing taken away, a capture handed back (if the
+// territory hasn't changed hands since), and its points removed.
 export async function rejectSubmission(db: Db, opts: { submissionId: string; reviewerId: string; reason: string; bus?: LiveBus }) {
   const written = await db.transaction(async (tx) => {
     const [sub] = await tx.select().from(submissions).where(eq(submissions.id, opts.submissionId)).for("update");
     if (!sub) throw new GameError("No such submission.", 404);
-    if (sub.status !== "applied" && sub.status !== "pending") throw new GameError(`That submission was already ${sub.status}.`);
+    if (sub.status !== "approved" && sub.status !== "pending") throw new GameError(`That claim was already ${sub.status}.`);
     const [task] = await tx.select().from(tasks).where(eq(tasks.id, sub.taskId));
     const [player] = await tx.select().from(users).where(eq(users.id, sub.userId));
     const [team] = await tx.select().from(teams).where(eq(teams.id, sub.teamId));
-    const r = sub.status === "applied" ? sub.result : null;
+    const r = sub.status === "approved" ? sub.result : null;
+    const [reviewer] = await tx.select().from(users).where(eq(users.id, opts.reviewerId));
 
     let revertNote: string | null = null;
     let reverted: Record<string, unknown> = {};
@@ -233,7 +248,7 @@ export async function rejectSubmission(db: Db, opts: { submissionId: string; rev
         teamId: sub.teamId,
         territoryId: r?.territoryId ?? sub.territoryId,
         submissionId: sub.id,
-        data: { player: player?.displayName ?? player?.username, team: team?.name, task: task?.name, reason: opts.reason, kind: r?.kind ?? null, amount: r?.amount ?? 0, captured: r?.captured ?? false, ...reverted, revertNote },
+        data: { player: player?.displayName ?? player?.username, team: team?.name, task: task?.name, reason: opts.reason, undone: !!r, by: reviewer?.displayName ?? reviewer?.username ?? null, kind: r?.kind ?? null, amount: r?.amount ?? 0, captured: r?.captured ?? false, ...reverted, revertNote },
       },
     ]);
   });

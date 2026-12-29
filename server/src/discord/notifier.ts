@@ -2,17 +2,19 @@ import { eq } from "drizzle-orm";
 import type { FastifyBaseLogger } from "fastify";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
-import { events, submissions, teams, users } from "../db/schema.js";
+import { events, teams } from "../db/schema.js";
+import { heldCount } from "../game/engine.js";
+import { loadClaim, nameOf, rollMessage, threadName } from "./claims.js";
 import type { LiveBus } from "../game/bus.js";
 import { getSettings } from "../game/settings.js";
 import type { DiscordBot, MessagePayload } from "./rest.js";
 
 type Event = typeof events.$inferSelect;
 
-// Turns game events into Discord messages. The roll card is the /submit
-// reply itself; here: each applied roll to the admins' review channel,
-// captures to the losing team and the announcements channel, denials (and
-// what was undone) to the team. Failures are logged only:
+// Turns game events into Discord messages: an approved claim's roll card in
+// its thread (whether staff approved it in Discord or on the website),
+// denials there too, captures to the losing team's channel and the
+// announcements channel. Failures are logged only:
 // Discord being down must never break the game.
 export function startNotifier(opts: { db: Db; bus: LiveBus; bot: DiscordBot; config: Config; log: FastifyBaseLogger }) {
   const { db, bus, bot, config, log } = opts;
@@ -40,34 +42,32 @@ export function startNotifier(opts: { db: Db; bus: LiveBus; bot: DiscordBot; con
   }
 
   const teamById = async (id: string | null | undefined) => (id ? (await db.select().from(teams).where(eq(teams.id, id)))[0] : undefined);
-  const playerOf = async (submissionId: string | null) => {
-    if (!submissionId) return undefined;
-    const [row] = await db
-      .select({ discordId: users.discordId })
-      .from(submissions)
-      .innerJoin(users, eq(users.id, submissions.userId))
-      .where(eq(submissions.id, submissionId));
-    return row?.discordId;
-  };
   const send = async (channelId: string | null | undefined, payload: MessagePayload) => {
     if (channelId) await bot.postMessage(channelId, { allowed_mentions: { parse: [] }, ...payload });
   };
   const color = (hex?: string) => (hex ? parseInt(hex.slice(1), 16) : 0x8a8f9c);
+  // A decided claim: its buttons removed, the verdict on top, the thread renamed.
+  const closeClaim = async (c: NonNullable<Awaited<ReturnType<typeof loadClaim>>>, verdict: string, mark: string) => {
+    if (!c.sub.discordThreadId || !c.sub.discordMessageId) return;
+    await bot.editMessage(c.sub.discordThreadId, c.sub.discordMessageId, { content: verdict, components: [], allowed_mentions: { parse: [] } }).catch((err) => log.warn({ err }, "claim edit failed"));
+    await bot.editChannel(c.sub.discordThreadId, { name: threadName(c, mark) }).catch((err) => log.warn({ err }, "thread rename failed"));
+  };
 
   async function notify(e: Event) {
     const d = e.data as Record<string, unknown>;
     const settings = await getSettings(db);
     const team = await teamById(e.teamId);
     switch (e.type) {
-      // The roll itself is the /submit reply in the team's channel; admins get
-      // a line in the review channel to confirm or deny it.
+      // Approved: the roll card in the claim's thread; the claim's buttons go.
       case "attack":
       case "heal": {
-        const heal = e.type === "heal";
-        const what = heal ? `heals **${d.territory}** +${d.healed}` : `hits **${d.territory}** for ${d.dealt}`;
-        await send(settings.discord.reviewChannelId, {
-          content: `📥 **${d.player}** (${d.team}) · **${d.task}** · ${d.dice} → ${d.total}: ${what} (${d.hpBefore} → ${d.hpAfter}/${d.maxHp} HP). Applied; confirm or deny: ${config.PUBLIC_URL}/#/submissions`,
-        });
+        if (!e.submissionId) return;
+        const c = await loadClaim(db, e.submissionId);
+        if (!c) return;
+        const roll = await rollMessage(c, config, (err) => log.warn({ err }, "roll card failed"));
+        const where = c.sub.discordThreadId ?? c.team.discordChannelId;
+        if (where) await bot.postMessage(where, roll.payload, roll.files);
+        await closeClaim(c, `✅ **Approved** by ${nameOf(c.reviewer)}: the roll is below.`, "✅ ");
         return;
       }
       case "capture": {
@@ -79,29 +79,38 @@ export function startNotifier(opts: { db: Db; bus: LiveBus; bot: DiscordBot; con
         };
         if (d.from) {
           const [loser] = await db.select().from(teams).where(eq(teams.name, String(d.from)));
-          await send(loser?.discordChannelId, { embeds: [{ ...embed, color: color(loser?.color), title: `⚔️ ${d.team} took ${d.territory} from you!` }] });
+          const left = loser ? await heldCount(db, loser.id) : 1;
+          const comeback = left === 0 ? "\nThat was your last region: you can now attack **any** region to get back in." : "";
+          await send(loser?.discordChannelId, {
+            embeds: [{ ...embed, color: color(loser?.color), title: `⚔️ ${d.team} took ${d.territory} from you!`, description: `${embed.description}${comeback}` }],
+          });
         }
         await send(settings.discord.announceChannelId, { embeds: [embed] });
         return;
       }
       case "rejected": {
-        const who = await playerOf(e.submissionId);
-        let undone: string;
-        if (d.revertNote) undone = String(d.revertNote);
-        else if (d.captured) {
-          const back = await teamById(d.returnedTo as string | null);
-          undone = `**${d.territory}** goes back to ${back ? `**${back.name}**` : "being unclaimed"} at ${d.hp} HP.`;
-        } else if (d.territory && d.from !== undefined) undone = `**${d.territory}** HP: ${d.from} → ${d.to}.`;
-        else undone = "";
-        await send(team?.discordChannelId, {
-          content: `❌ ${who ? `<@${who}>, your` : "A"} **${d.task}** claim was denied: ${d.reason}${undone ? `\n↩️ Undone: ${undone}` : ""}${d.amount ? " Points from it were removed." : ""}`,
+        const c = e.submissionId ? await loadClaim(db, e.submissionId) : null;
+        const who = c?.player.discordId;
+        let undone = "";
+        if (d.undone) {
+          if (d.revertNote) undone = String(d.revertNote);
+          else if (d.captured) {
+            const back = await teamById(d.returnedTo as string | null);
+            undone = `**${d.territory}** goes back to ${back ? `**${back.name}**` : "being unclaimed"} at ${d.hp} HP.`;
+          } else if (d.territory && d.from !== undefined) undone = `**${d.territory}** HP: ${d.from} → ${d.to}.`;
+        }
+        const verb = d.undone ? "was undone" : "was denied";
+        const by = d.by ? ` by ${d.by}` : "";
+        await send(c?.sub.discordThreadId ?? team?.discordChannelId, {
+          content: `❌ ${who ? `<@${who}>, your` : "A"} **${d.task}** claim ${verb}${by}: ${d.reason}${undone ? `\n↩️ Undone: ${undone}` : ""}${d.undone && d.amount ? " Points from it were removed." : ""}`,
           allowed_mentions: { users: who ? [who] : [] },
         });
-        if (d.captured && !d.revertNote) await send(settings.discord.announceChannelId, { content: `↩️ ${d.team}'s capture of **${d.territory}** was overturned by an admin.` });
+        if (c && !d.undone) await closeClaim(c, `❌ **Denied**${by}: ${d.reason}`, "❌ ");
+        if (d.captured && !d.revertNote) await send(settings.discord.announceChannelId, { content: `↩️ ${d.team}'s capture of **${d.territory}** was overturned by staff.` });
         return;
       }
       case "game_started":
-        await send(settings.discord.announceChannelId, { content: "⚔️ **The game is live!** Use `/submit` in your team channel." });
+        await send(settings.discord.announceChannelId, { content: "⚔️ **The game is live!** Use `/submit` in a region's channel to claim an item." });
         return;
       case "game_paused":
         await send(settings.discord.announceChannelId, { content: "⏸️ The game is paused: submissions are closed for now." });

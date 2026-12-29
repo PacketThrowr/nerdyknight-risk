@@ -54,12 +54,12 @@ export async function buildApp({ config, db, sql, fetchImpl, logger = true, jobs
   const discord = new DiscordClient(config.DISCORD_CLIENT_ID, config.DISCORD_CLIENT_SECRET, fetchImpl);
   await app.register(healthRoutes, { sql });
   await app.register(authRoutes, { config, db, discord });
-  await app.register(boardRoutes, { db });
+  await app.register(boardRoutes, { db, guildId: config.DISCORD_GUILD_ID });
   await app.register(gameRoutes, { config, db, bus });
   // Discord: slash commands arrive over HTTPS; the bot posts results back.
   const bot = new DiscordBot(config.DISCORD_BOT_TOKEN, config.DISCORD_CLIENT_ID, fetchImpl);
   await app.register(adminRoutes, { config, db, jobs, bot });
-  await app.register(adminGameRoutes, { db, bus });
+  await app.register(adminGameRoutes, { db, bus, rng, config });
   await app.register(discordRoutes, { config, db, bus, bot, rng });
   await app.register(adminDiscordRoutes, { config, bot });
   const stopNotifier = startNotifier({ db, bus, bot, config, log: app.log });

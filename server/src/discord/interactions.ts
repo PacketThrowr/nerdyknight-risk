@@ -1,68 +1,69 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { and, asc, eq, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
-import { regions, taskGroups, tasks, teams, territories } from "../db/schema.js";
+import { submissions, taskGroups, tasks, teams, territories } from "../db/schema.js";
 import type { LiveBus } from "../game/bus.js";
-import { GameError, standings, validTargetIds } from "../game/engine.js";
+import { approveSubmission, GameError, heldCount, rejectSubmission, standings, validTargetIds } from "../game/engine.js";
 import { getSettings } from "../game/settings.js";
-import { createSubmission, MAX_SCREENSHOT_BYTES, teamForChannel, type DiscordPlayer } from "../game/submit.js";
+import { createSubmission, MAX_SCREENSHOT_BYTES, teamForRoles, territoryForChannel, upsertPlayer, type DiscordPlayer } from "../game/submit.js";
 import { activeMap } from "../routes/board.js";
+import { claimPost, claimStarter, FILE_UPLOAD, LABEL, loadClaim, STRING_SELECT, TEXT_INPUT, threadName } from "./claims.js";
 import type { DiscordBot } from "./rest.js";
 import { publicKeyFromHex, verifyDiscordRequest } from "./verify.js";
-import { diceEmoji, renderCard } from "./card.js";
-import { parseDice } from "../game/dice.js";
 
 // Interaction and response types from Discord's API.
-const PING = 1, COMMAND = 2, AUTOCOMPLETE = 4;
-const PONG = 1, MESSAGE = 4, DEFERRED = 5, AUTOCOMPLETE_RESULT = 8;
+const PING = 1, COMMAND = 2, COMPONENT = 3, MODAL_SUBMIT = 5;
+const PONG = 1, MESSAGE = 4, DEFERRED = 5, DEFERRED_UPDATE = 6, MODAL = 9;
 const EPHEMERAL = 64;
-const STRING = 3, ATTACHMENT = 11;
 
 // The slash commands, registered per guild from the admin Settings page.
 export const COMMANDS = [
-  {
-    name: "submit",
-    description: "Claim a task and attack a territory (admins review it)",
-    options: [
-      { type: STRING, name: "task", description: "What you did", required: true, autocomplete: true },
-      { type: STRING, name: "target", description: "Territory to attack", required: true, autocomplete: true },
-      { type: ATTACHMENT, name: "screenshot", description: "Proof: PNG, JPEG or WebP, up to 10 MB", required: true },
-      { type: STRING, name: "note", description: "Anything the admins should know", required: false, max_length: 300 },
-    ],
-  },
-  { name: "targets", description: "Territories your team can attack, with their HP" },
-  { name: "territories", description: "Territories your team holds, with their HP" },
-  { name: "tasks", description: "Tasks you can claim and their damage dice" },
-  { name: "standings", description: "Team points and territories held" },
+  { name: "submit", description: "Claim an item for this region: pick it, attach your screenshot, staff review it" },
+  { name: "targets", description: "Regions your team can attack, with their HP" },
+  { name: "territories", description: "Regions your team holds, with their HP" },
+  { name: "tasks", description: "Every region's items and their dice" },
+  { name: "standings", description: "Team points and regions held" },
 ];
 
-interface Option {
-  name: string;
+type User = { id: string; username: string; global_name?: string | null; avatar?: string | null };
+interface ModalChild {
   type: number;
-  value?: string | number;
-  focused?: boolean;
+  custom_id?: string;
+  value?: string;
+  values?: string[];
 }
 export interface Interaction {
   type: number;
   token: string;
   channel_id?: string;
   guild_id?: string;
-  member?: { nick?: string | null; user: { id: string; username: string; global_name?: string | null; avatar?: string | null } };
-  user?: { id: string; username: string; global_name?: string | null; avatar?: string | null };
+  member?: { nick?: string | null; roles?: string[]; permissions?: string; user: User };
+  user?: User;
+  message?: { id: string; channel_id: string };
   data?: {
-    name: string;
-    options?: Option[];
-    resolved?: { attachments?: Record<string, { url: string; size: number; filename: string; content_type?: string }> };
+    name?: string;
+    custom_id?: string;
+    component_type?: number;
+    // Modal submits: Labels wrapping one component each (or, older, action rows).
+    components?: { type: number; component?: ModalChild; components?: ModalChild[] }[];
+    resolved?: { attachments?: Record<string, { id?: string; url: string; size: number; filename: string; content_type?: string }> };
   };
 }
 
-const opt = (i: Interaction, name: string) => i.data?.options?.find((o) => o.name === name);
 const ephemeral = (content: string) => ({ type: MESSAGE, data: { content, flags: EPHEMERAL, allowed_mentions: { parse: [] } } });
 const hpBar = (hp: number, max: number) => {
   const n = Math.round((hp / Math.max(1, max)) * 10);
   return "█".repeat(n) + "░".repeat(10 - n);
 };
+const uuidRe = /^[0-9a-f-]{36}$/i;
+
+// A modal's submitted values by custom_id.
+function modalValues(i: Interaction) {
+  const out = new Map<string, ModalChild>();
+  for (const row of i.data?.components ?? []) for (const c of row.component ? [row.component] : (row.components ?? [])) if (c.custom_id) out.set(c.custom_id, c);
+  return out;
+}
 
 function playerOf(i: Interaction): DiscordPlayer | null {
   const u = i.member?.user ?? i.user;
@@ -82,6 +83,7 @@ export async function discordRoutes(
   const key = config.DISCORD_PUBLIC_KEY ? publicKeyFromHex(config.DISCORD_PUBLIC_KEY) : null;
   // The signature covers the exact bytes, so keep the raw body (this plugin only).
   app.addContentTypeParser("application/json", { parseAs: "buffer" }, (_req, body, done) => done(null, body));
+  const logError = (err: unknown) => app.log.error({ err }, "discord interaction failed");
 
   app.post("/api/discord/interactions", async (req, reply) => {
     if (!key) return reply.code(503).send({ error: "DISCORD_PUBLIC_KEY isn't set" });
@@ -96,201 +98,296 @@ export async function discordRoutes(
     }
     if (i.type === PING) return { type: PONG };
     if (config.DISCORD_GUILD_ID && i.guild_id !== config.DISCORD_GUILD_ID) return ephemeral("This bot only works in the NerdyKnights server.");
-    if (i.type === AUTOCOMPLETE) return autocomplete(i);
-    if (i.type === COMMAND) return command(i, reply);
+    if (i.type === COMMAND) return command(i);
+    if (i.type === COMPONENT) return component(i, reply);
+    if (i.type === MODAL_SUBMIT) return modalSubmit(i, reply);
     return reply.code(400).send({ error: "unsupported interaction" });
   });
 
-  async function autocomplete(i: Interaction) {
-    const focused = i.data?.options?.find((o) => o.focused);
-    const q = String(focused?.value ?? "").trim();
-    let choices: { name: string; value: string }[] = [];
-    if (focused?.name === "task") {
-      const like = q ? `%${q.replace(/[%_]/g, "")}%` : undefined;
-      const rows = await db
-        .select({ id: tasks.id, name: tasks.name, damage: tasks.damage, group: taskGroups.name, region: regions.name })
-        .from(tasks)
-        .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
-        .leftJoin(regions, eq(regions.id, taskGroups.regionId))
-        .where(and(eq(tasks.isActive, true), like ? or(ilike(tasks.name, like), ilike(taskGroups.name, like)) : undefined))
-        .orderBy(asc(tasks.name))
-        .limit(25);
-      choices = rows.map((t) => ({
-        name: `${t.name} (${t.damage})${t.group ? ` · ${t.group}` : ""}${t.region ? ` → ${t.region}` : ""}`.slice(0, 100),
-        value: t.id,
-      }));
-    } else if (focused?.name === "target") {
-      // Once the task is chosen, only targets it counts against (its region).
-      const team = await teamForChannel(db, i.channel_id);
-      const taskId = String(opt(i, "task")?.value ?? "");
-      const ids = team ? await validTargetIds(db, team.id, /^[0-9a-f-]{36}$/i.test(taskId) ? taskId : undefined) : [];
-      if (ids.length) {
-        const rows = await db.select().from(territories).where(inArray(territories.id, ids)).orderBy(asc(territories.name));
-        choices = rows
-          .filter((t) => !q || t.name.toLowerCase().includes(q.toLowerCase()))
-          .slice(0, 25)
-          .map((t) => ({
-            name: `${t.name} — ${t.currentHp}/${t.maxHp} HP${t.ownerTeamId === team!.id ? " (yours: heal)" : t.ownerTeamId ? "" : " (unclaimed)"}`.slice(0, 100),
-            value: t.id,
-          }));
-      }
-    }
-    return { type: AUTOCOMPLETE_RESULT, data: { choices } };
+  // The player's team, from their Discord roles; or what to tell them.
+  async function teamOf(i: Interaction): Promise<{ team: typeof teams.$inferSelect } | { problem: string }> {
+    const { team, many } = await teamForRoles(db, i.member?.roles);
+    if (many) return { problem: "You have more than one team's role. Ask staff to fix your roles." };
+    if (!team) return { problem: "You aren't on a team yet: ask staff to give you your team's role." };
+    return { team };
   }
 
-  async function command(i: Interaction, reply: FastifyReply) {
+  async function command(i: Interaction) {
     const name = i.data?.name;
     if (name === "standings") return standingsReply();
     if (name === "tasks") return tasksReply();
-    const team = await teamForChannel(db, i.channel_id);
-    if (!team) return ephemeral("Use this in your team's channel. (An admin sets each team's channel on the website.)");
-    if (name === "targets") return targetsReply(team);
-    if (name === "territories") return territoriesReply(team);
-    if (name === "submit") return submit(i, team, reply);
+    const who = await teamOf(i);
+    if ("problem" in who) return ephemeral(who.problem);
+    if (name === "targets") return targetsReply(who.team);
+    if (name === "territories") return territoriesReply(who.team);
+    if (name === "submit") return openClaimForm(i, who.team);
     return ephemeral("Unknown command.");
   }
 
-  // /submit: answer within 3 seconds ("thinking…"), then finish the reply.
-  function submit(i: Interaction, team: { id: string; name: string; color: string }, reply: FastifyReply) {
+  // ----------------------------------------------------------- claiming
+
+  // The items a team can claim in a region: the region's own items (attack
+  // it, or heal it if it's theirs), and items that count anywhere (attack).
+  async function itemsFor(teamId: string, t: typeof territories.$inferSelect) {
+    const own = t.ownerTeamId === teamId;
+    const rows = await db
+      .select({ id: tasks.id, name: tasks.name, damage: tasks.damage, group: taskGroups.name, home: taskGroups.territoryId })
+      .from(tasks)
+      .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
+      .where(and(eq(tasks.isActive, true), own ? eq(taskGroups.territoryId, t.id) : or(eq(taskGroups.territoryId, t.id), isNull(taskGroups.territoryId))))
+      .orderBy(sql`${taskGroups.territoryId} is null`, sql`${taskGroups.name} nulls last`, asc(tasks.name));
+    return { own, items: rows };
+  }
+
+  // /submit in a region's channel: a form with the region's items, a
+  // screenshot (required) and an optional note.
+  async function openClaimForm(i: Interaction, team: typeof teams.$inferSelect) {
+    const t = await territoryForChannel(db, i.channel_id);
+    if (!t) return ephemeral("Use /submit in a region's channel (under “NerdyKnights Risk — Regions”).");
+    if (!(await getSettings(db)).running) return ephemeral("The game is paused, so claims are closed.");
+    const { own, items } = await itemsFor(team.id, t);
+    if (!own) {
+      const reachable = (await validTargetIds(db, team.id)).includes(t.id);
+      if (!reachable) return ephemeral(`**${t.name}** isn't next to any region **${team.name}** holds, so you can't attack it yet. Try /targets.`);
+    }
+    if (!items.length)
+      return ephemeral(own ? `**${t.name}** is yours, but it has no items to heal it with yet.` : `No items are set up for **${t.name}** yet.`);
+    const hp = `${t.currentHp}/${t.maxHp} HP`;
+    return {
+      type: MODAL,
+      data: {
+        custom_id: `claim:${t.id}`,
+        title: `${own ? "Heal" : "Attack"}: ${t.name}`.slice(0, 45),
+        components: [
+          {
+            type: LABEL,
+            label: "Item",
+            description: `${own ? "Heals" : "Attacks"} ${t.name} (${hp}) for ${team.name}`.slice(0, 100),
+            component: {
+              type: STRING_SELECT,
+              custom_id: "item",
+              placeholder: "What did you get?",
+              required: true,
+              options: items.slice(0, 25).map((k) => ({
+                label: k.name.slice(0, 100),
+                value: k.id,
+                description: `🎲 ${k.damage}${k.group ? ` · ${k.group}` : ""}${k.home ? "" : " · any region"}`.slice(0, 100),
+              })),
+            },
+          },
+          {
+            type: LABEL,
+            label: "Screenshot",
+            description: "Required: PNG, JPEG or WebP, up to 10 MB",
+            component: { type: FILE_UPLOAD, custom_id: "screenshot", min_values: 1, max_values: 1, required: true },
+          },
+          {
+            type: LABEL,
+            label: "Note (optional)",
+            component: { type: TEXT_INPUT, custom_id: "note", style: 2, max_length: 300, required: false },
+          },
+        ],
+      },
+    };
+  }
+
+  async function modalSubmit(i: Interaction, reply: FastifyReply) {
+    const [kind, target] = (i.data?.custom_id ?? "").split(":");
+    if (kind === "claim" && target && uuidRe.test(target)) return submitClaim(i, target, reply);
+    if (kind === "deny" && target && uuidRe.test(target)) return denyClaim(i, target, reply);
+    return ephemeral("That form has expired.");
+  }
+
+  // The form came back: save the claim, then open its thread for staff.
+  async function submitClaim(i: Interaction, territoryId: string, reply: FastifyReply) {
     const player = playerOf(i);
-    const attachmentId = String(opt(i, "screenshot")?.value ?? "");
-    const attachment = i.data?.resolved?.attachments?.[attachmentId];
-    const taskId = String(opt(i, "task")?.value ?? "");
-    const territoryId = String(opt(i, "target")?.value ?? "");
-    const note = opt(i, "note")?.value ? String(opt(i, "note")!.value).slice(0, 300) : undefined;
-    const uuidRe = /^[0-9a-f-]{36}$/i;
+    const v = modalValues(i);
+    const taskId = v.get("item")?.values?.[0] ?? "";
+    const fileId = v.get("screenshot")?.values?.[0];
+    const attachment = fileId ? i.data?.resolved?.attachments?.[fileId] : undefined;
+    const note = v.get("note")?.value?.trim().slice(0, 300) || undefined;
     if (!player) return ephemeral("Couldn't tell who you are.");
-    if (!uuidRe.test(taskId)) return ephemeral("Pick the task from the list that appears as you type.");
-    if (!uuidRe.test(territoryId)) return ephemeral("Pick the target from the list that appears as you type.");
+    if (!uuidRe.test(taskId)) return ephemeral("Pick an item from the list.");
     if (!attachment) return ephemeral("Attach your screenshot.");
     if (attachment.size > MAX_SCREENSHOT_BYTES) return ephemeral("The screenshot is too large (limit 10 MB).");
+    const who = await teamOf(i);
+    if ("problem" in who) return ephemeral(who.problem);
 
-    reply.send({ type: DEFERRED });
+    reply.send({ type: DEFERRED, data: { flags: EPHEMERAL } });
     void (async () => {
+      let saved: Awaited<ReturnType<typeof createSubmission>>;
       try {
         const screenshot = await bot.download(attachment.url, MAX_SCREENSHOT_BYTES);
-        const r = await createSubmission(db, config, bus, { player, teamId: team.id, taskId, territoryId, note, screenshot, source: "discord", rng });
-        const msg = await rollMessage(r, player.discordId, note);
-        await bot.editOriginalResponse(i.token, msg.payload, msg.files);
+        saved = await createSubmission(db, config, bus, { player, teamId: who.team.id, taskId, territoryId, note, screenshot, source: "discord" });
       } catch (err) {
         if (!(err instanceof GameError)) logError(err);
-        const content = `⚠️ ${err instanceof GameError ? err.message : "Something went wrong saving that; try again or tell an admin."}`;
-        await bot.editOriginalResponse(i.token, { content, allowed_mentions: { users: [player.discordId] } }).catch(logError);
+        const content = `⚠️ ${err instanceof GameError ? err.message : "Something went wrong saving that; try again or tell staff."}`;
+        await bot.editOriginalResponse(i.token, { content, allowed_mentions: { parse: [] } }).catch(logError);
+        return;
+      }
+      try {
+        const threadId = await openThread(saved.submission.id, i.channel_id!);
+        await bot.editOriginalResponse(i.token, {
+          content: `✅ Claim sent! Staff will review it in <#${threadId}>; the dice are rolled when it's approved.`,
+          allowed_mentions: { parse: [] },
+        });
+      } catch (err) {
+        logError(err);
+        await bot
+          .editOriginalResponse(i.token, { content: "✅ Claim saved, but the bot couldn't open its thread here. Staff can still approve it on the website.", allowed_mentions: { parse: [] } })
+          .catch(logError);
       }
     })();
     return reply;
   }
 
-  // The reply to /submit: the roll card, plus the same story in text.
-  async function rollMessage(r: Awaited<ReturnType<typeof createSubmission>>, discordId: string, note?: string) {
-    const { result, task, team, target } = r;
-    const dice = parseDice(result.dice)!;
-    const name = r.player.displayName ?? r.player.username;
-    const heal = result.kind === "heal";
-    const outcome = result.captured
-      ? `🏴 **CAPTURED!** ${team.name} takes **${target.name}**${r.previousOwner ? ` from ${r.previousOwner.name}` : ""} with ${result.hpAfter}/${target.maxHp} HP.`
-      : heal
-        ? result.amount > 0
-          ? `💚 **Healed +${result.amount}** — ${target.name} is at ${result.hpAfter}/${target.maxHp} HP.`
-          : `💚 ${target.name} was already at full HP.`
-        : `🛡️ **${target.name} holds** with **${result.hpAfter}**/${target.maxHp} HP left.`;
-    const hpLine = result.captured ? `${result.hpBefore} → 0 HP` : `${result.hpBefore} → ${result.hpAfter} / ${target.maxHp} HP`;
-    let files: { name: string; data: Buffer; type: string }[] = [];
-    try {
-      const png = await renderCard(
-        {
-          teamName: team.name,
-          teamColor: team.color,
-          god: team.god,
-          player: name,
-          task: task.name,
-          territory: target.name,
-          dice: result.dice,
-          sides: dice.sides,
-          rolls: result.rolls,
-          modifier: dice.modifier,
-          total: result.total,
-          kind: result.kind,
-          amount: result.amount,
-          hpBefore: result.hpBefore,
-          hpAfter: result.hpAfter,
-          maxHp: target.maxHp,
-          captured: result.captured,
-          defenderName: r.previousOwner?.name ?? null,
-          defenderColor: r.previousOwner?.color ?? null,
-        },
-        config.WEB_DIR,
-      );
-      files = [{ name: "roll.png", data: png, type: "image/png" }];
-    } catch (err) {
-      logError(err);
-    }
-    const payload = {
-      content: `<@${discordId}>`,
-      allowed_mentions: { users: [discordId] },
-      embeds: [
-        {
-          color: parseInt(team.color.slice(1), 16),
-          author: { name: `${team.name} ${heal ? "heals" : "attacks"} ${target.name}` },
-          title: `🎲 ${task.name}: ${result.dice} → ${result.total}`,
-          description: [
-            `${diceEmoji(result.rolls, dice.sides)}${dice.modifier ? ` ${dice.modifier > 0 ? "+" : "−"} ${Math.abs(dice.modifier)}` : ""} = **${result.total}**`,
-            `${heal ? "Healing" : "Damage"}: **${result.amount}** · ${hpLine}`,
-            outcome,
-          ].join("\n"),
-          thumbnail: { url: new URL(`/gods/${team.god}.png`, config.PUBLIC_URL).toString() },
-          ...(files.length ? { image: { url: "attachment://roll.png" } } : {}),
-          footer: { text: `Applied now; an admin will confirm it.${note ? ` Note: ${note}` : ""}`.slice(0, 2000) },
-        },
-      ],
-    };
-    return { payload, files };
+  // A post in the region channel, a thread on it, and the claim (screenshot
+  // and buttons) inside.
+  async function openThread(submissionId: string, channelId: string) {
+    const c = (await loadClaim(db, submissionId))!;
+    const settings = await getSettings(db);
+    const starter = await bot.postMessage(channelId, claimStarter(c));
+    const thread = await bot.startThread(channelId, starter.id, threadName(c));
+    const post = await claimPost(c, config, settings.discord.staffRoleId);
+    const msg = await bot.postMessage(thread.id, post.payload, post.files);
+    await db.update(submissions).set({ discordChannelId: channelId, discordThreadId: thread.id, discordMessageId: msg.id }).where(eq(submissions.id, submissionId));
+    if (settings.discord.reviewChannelId)
+      await bot
+        .postMessage(settings.discord.reviewChannelId, {
+          content: `📥 **${c.team.name}** · **${c.task.name}** against **${c.target?.name}**: review in <#${thread.id}>`,
+          allowed_mentions: { parse: [] },
+        })
+        .catch(logError);
+    return thread.id;
   }
-  const logError = (err: unknown) => app.log.error({ err }, "discord interaction failed");
+
+  // ------------------------------------------------------ staff review
+
+  // Staff: the configured role, or else a role named "staff".
+  let rolesCache: { at: number; staff: string | null } | null = null;
+  async function isStaff(i: Interaction) {
+    const roles = i.member?.roles ?? [];
+    const settings = await getSettings(db);
+    let staff = settings.discord.staffRoleId;
+    if (!staff && config.DISCORD_GUILD_ID) {
+      if (!rolesCache || Date.now() - rolesCache.at > 60_000) {
+        const all = await bot.roles(config.DISCORD_GUILD_ID).catch(() => []);
+        rolesCache = { at: Date.now(), staff: all.find((r) => r.name.toLowerCase() === "staff")?.id ?? null };
+      }
+      staff = rolesCache.staff;
+    }
+    return !!staff && roles.includes(staff);
+  }
+
+  async function component(i: Interaction, reply: FastifyReply) {
+    const [kind, id] = (i.data?.custom_id ?? "").split(":");
+    if ((kind !== "approve" && kind !== "deny") || !id || !uuidRe.test(id)) return ephemeral("That button has expired.");
+    if (!(await isStaff(i))) return ephemeral("Only staff can approve or deny claims.");
+    const [sub] = await db.select({ status: submissions.status }).from(submissions).where(eq(submissions.id, id));
+    if (!sub) return ephemeral("That claim no longer exists.");
+    if (sub.status !== "pending") return ephemeral(`That claim was already ${sub.status}.`);
+    if (kind === "deny") {
+      return {
+        type: MODAL,
+        data: {
+          custom_id: `deny:${id}`,
+          title: "Deny this claim",
+          components: [
+            {
+              type: LABEL,
+              label: "Why?",
+              description: "The player sees this in the thread.",
+              component: { type: TEXT_INPUT, custom_id: "reason", style: 2, min_length: 1, max_length: 300, required: true },
+            },
+          ],
+        },
+      };
+    }
+    // Approve: acknowledge now; the roll appears in the thread (see the notifier).
+    reply.send({ type: DEFERRED_UPDATE });
+    void (async () => {
+      try {
+        const reviewer = await upsertPlayer(db, playerOf(i)!);
+        await approveSubmission(db, { submissionId: id, reviewerId: reviewer.id, rng, bus });
+      } catch (err) {
+        if (!(err instanceof GameError)) logError(err);
+        const content = `⚠️ ${err instanceof GameError ? err.message : "Something went wrong approving that; try again."}`;
+        await bot.followUp(i.token, { content, flags: EPHEMERAL, allowed_mentions: { parse: [] } }).catch(logError);
+      }
+    })();
+    return reply;
+  }
+
+  async function denyClaim(i: Interaction, id: string, reply: FastifyReply) {
+    if (!(await isStaff(i))) return ephemeral("Only staff can approve or deny claims.");
+    const reason = modalValues(i).get("reason")?.value?.trim().slice(0, 300);
+    if (!reason) return ephemeral("Give a reason, so the player knows why.");
+    reply.send({ type: DEFERRED_UPDATE });
+    void (async () => {
+      try {
+        const reviewer = await upsertPlayer(db, playerOf(i)!);
+        await rejectSubmission(db, { submissionId: id, reviewerId: reviewer.id, reason, bus });
+      } catch (err) {
+        if (!(err instanceof GameError)) logError(err);
+        const content = `⚠️ ${err instanceof GameError ? err.message : "Something went wrong denying that; try again."}`;
+        await bot.followUp(i.token, { content, flags: EPHEMERAL, allowed_mentions: { parse: [] } }).catch(logError);
+      }
+    })();
+    return reply;
+  }
+
+  // ---------------------------------------------------------- info
 
   async function targetsReply(team: { id: string; name: string }) {
     const ids = await validTargetIds(db, team.id);
-    if (!ids.length) return ephemeral(`**${team.name}** can't attack anything yet: it needs land next to other territories.`);
+    if (!ids.length) return ephemeral(`**${team.name}** can't attack anything yet: it needs land next to other regions.`);
     const rows = await db.select().from(territories).where(inArray(territories.id, ids)).orderBy(asc(territories.currentHp));
-    const lines = rows.slice(0, 30).map((t) => `\`${hpBar(t.currentHp, t.maxHp)}\` **${t.name}** ${t.currentHp}/${t.maxHp} HP${t.ownerTeamId ? "" : " · unclaimed"}`);
-    return { type: MESSAGE, data: { content: `🎯 **${team.name}** can attack:\n${lines.join("\n")}`, allowed_mentions: { parse: [] } } };
+    const anywhere = (await heldCount(db, team.id)) === 0;
+    const lines = rows
+      .slice(0, 30)
+      .map(
+        (t) =>
+          `\`${hpBar(t.currentHp, t.maxHp)}\` **${t.name}** ${t.currentHp}/${t.maxHp} HP${t.ownerTeamId ? "" : " · unclaimed"}${t.discordChannelId ? ` <#${t.discordChannelId}>` : ""}`,
+      );
+    const head = anywhere ? `🎯 **${team.name}** holds no land, so it can attack any region to get back in:` : `🎯 **${team.name}** can attack:`;
+    return ephemeral(`${head}\n${lines.join("\n")}`);
   }
 
   async function territoriesReply(team: { id: string; name: string }) {
     const map = await activeMap(db);
     const rows = map
       ? await db
-          .select({ name: territories.name, hp: territories.currentHp, max: territories.maxHp, region: regions.name })
+          .select()
           .from(territories)
-          .leftJoin(regions, eq(regions.id, territories.regionId))
           .where(and(eq(territories.ownerTeamId, team.id), eq(territories.mapId, map.id)))
-          .orderBy(asc(regions.name), asc(territories.name))
+          .orderBy(asc(territories.name))
       : [];
-    if (!rows.length) return ephemeral(`**${team.name}** holds no territories.`);
-    const lines = rows.map((t) => `\`${hpBar(t.hp, t.max)}\` **${t.name}** ${t.hp}/${t.max} HP${t.region ? ` · ${t.region}` : ""}`);
-    return { type: MESSAGE, data: { content: `🏰 **${team.name}** holds ${rows.length}:\n${lines.slice(0, 30).join("\n")}`, allowed_mentions: { parse: [] } } };
+    if (!rows.length) return ephemeral(`**${team.name}** holds no regions, so it can attack any region to get back in.`);
+    const lines = rows.map((t) => `\`${hpBar(t.currentHp, t.maxHp)}\` **${t.name}** ${t.currentHp}/${t.maxHp} HP${t.discordChannelId ? ` <#${t.discordChannelId}>` : ""}`);
+    return ephemeral(`🏰 **${team.name}** holds ${rows.length}:\n${lines.slice(0, 30).join("\n")}`);
   }
 
   async function tasksReply() {
     const rows = await db
-      .select({ name: tasks.name, damage: tasks.damage, group: taskGroups.name, region: regions.name })
+      .select({ name: tasks.name, damage: tasks.damage, group: taskGroups.name, region: territories.name, channel: territories.discordChannelId })
       .from(tasks)
       .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
-      .leftJoin(regions, eq(regions.id, taskGroups.regionId))
+      .leftJoin(territories, eq(territories.id, taskGroups.territoryId))
       .where(eq(tasks.isActive, true))
-      .orderBy(sql`${taskGroups.name} nulls last`, asc(tasks.name));
-    if (!rows.length) return ephemeral("No tasks yet.");
+      .orderBy(sql`${territories.name} nulls last`, sql`${taskGroups.name} nulls last`, asc(tasks.name));
+    if (!rows.length) return ephemeral("No items yet.");
     const lines: string[] = [];
-    let current: string | null | undefined;
+    let current: string | undefined;
     for (const t of rows.slice(0, 40)) {
-      if (t.group !== current) {
-        current = t.group;
-        lines.push(t.group ? `__${t.group}__${t.region ? ` (counts in ${t.region})` : ""}` : "__Other__ (count anywhere)");
+      const head = t.region ? `__${t.region}__${t.channel ? ` <#${t.channel}>` : ""}` : "__Any region__";
+      if (head !== current) {
+        current = head;
+        lines.push(head);
       }
-      lines.push(`• **${t.name}** — ${t.damage}`);
+      lines.push(`• **${t.name}** — ${t.damage}${t.group ? ` · ${t.group}` : ""}`);
     }
     const more = rows.length > 40 ? `\n…and ${rows.length - 40} more on the website.` : "";
-    return ephemeral(`📜 Tasks (damage dice):\n${lines.join("\n")}${more}\n${config.PUBLIC_URL}/#/tasks`);
+    return ephemeral(`📜 Items (dice):\n${lines.join("\n")}${more}\n${config.PUBLIC_URL}/#/tasks`);
   }
 
   async function standingsReply() {
@@ -301,7 +398,7 @@ export async function discordRoutes(
       .map((t) => ({ ...t, ...(s.get(t.id) ?? { points: 0, held: 0 }) }))
       .sort((a, b) => b.points - a.points || b.held - a.held);
     if (!ranked.length) return ephemeral("No teams yet.");
-    const lines = ranked.map((t, n) => `${n + 1}. **${t.name}** — ${t.points} pts · ${t.held} territories`);
+    const lines = ranked.map((t, n) => `${n + 1}. **${t.name}** — ${t.points} pts · ${t.held} regions`);
     return { type: MESSAGE, data: { content: `🏆 Standings${settings.running ? "" : " (paused)"}:\n${lines.join("\n")}\n${config.PUBLIC_URL}`, allowed_mentions: { parse: [] } } };
   }
 }

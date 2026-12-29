@@ -1,8 +1,8 @@
 # NerdyKnights Risk
 
-A team territory-capture game for the NerdyKnights OSRS clan. Teams attack territories on a map. A player claims a drop or a completed task with `/submit` in their team's Discord channel. The server rolls the task's dice at once and applies them to the territory the player chose, and the bot replies with a roll card: each die, the damage (or healing), the HP left, and whether the territory fell. At 0 HP the attacking team takes it. Admins then confirm each roll on the site, or deny it, which undoes it. Everything shows live on the public site.
+A team territory-capture game for the NerdyKnights OSRS clan. Teams fight over regions on a map. Each region has its own Discord channel, shared by every team. A player who gets one of a region's items uses `/submit` there: a form opens with the region's items, they pick theirs, attach a screenshot (required) and send it. The bot opens a thread with the claim and **Approve** / **Deny** buttons for staff. On approval the bot rolls the item's dice and posts a roll card in the thread: each die, the damage (or healing), the HP left, and whether the region fell. At 0 HP the attacking team takes it. Everything shows live on the public site.
 
-**Who uses what:** players use Discord only: their team channel for `/submit`, `/targets`, `/territories`, `/tasks` and `/standings`. The website is public and read-only for them (map, standings, feed, teams, tasks). Only admins log in to the site, to build the board, confirm or deny rolls and set the rules.
+**Who uses what:** players use Discord only: `/submit` in a region's channel to claim, and `/targets`, `/territories`, `/tasks` and `/standings` anywhere (answered privately). Their team is the team role they have in Discord. Staff (the `staff` role, or the role picked in Settings) approve or deny claims in the claim's thread. The website is public and read-only for players (map, standings, feed, teams, items). Only admins log in to the site, to build the board, review claims and set the rules.
 
 ## Status
 
@@ -15,10 +15,9 @@ A team territory-capture game for the NerdyKnights OSRS clan. Teams attack terri
 
 ### Game rules (decided)
 
-- A team may only attack a territory **linked** to one it owns. Links are drawn in the map builder.
-- A task in a region's group damages only territories in that region, and **heals** the team's own territories there (up to max HP).
-- At 0 HP the attacker **takes the territory at half its base HP** (a setting: half, base or max).
-- Rolls apply **immediately**; an admin confirms them, and a denied roll is undone (HP, capture and points).
+- A team may only attack a region **linked** to one it holds (links are drawn in the map builder). A team that holds **nothing** may attack **any** region, to get back in.
+- Each region has its own items (item groups belong to a region). They damage that region, or **heal** it for the team that holds it (up to max HP). Items in no region count against any region a team can attack, but never heal.
+- Claims are rolled only when **staff approve** them. At 0 HP the attacker **takes the region at half its base HP** (a setting: half, base or max).
 - Captured territories **regain HP** over time. The rate and cap are set in the admin GUI.
 - **Points** (for holding territory, captures and so on) are set in the admin GUI.
 
@@ -51,30 +50,32 @@ Nothing needs installing locally except Docker:
 4. **Link neighbours:** click a territory, then each of its neighbours. Clicking an existing neighbour unlinks it. A territory without links can't be attacked.
 5. **Select:** click a territory to rename it, change its region or HP, reshape it ("Edit shape"), or remove links.
 6. **Teams:** create teams and pick each player's team (players appear after their first login).
-7. **Manage tasks:** make task groups (e.g. "Corrupted Gauntlet"), each optionally tied to a map region, then add the tasks with their damage dice (`1d6`, `2d4+1`, `3`) and group. Tasks in a group with a region only damage territories in that region; others count anywhere.
+7. **Manage tasks:** make item groups (e.g. "Corrupted Gauntlet"), each belonging to a map region, then add the items with their dice (`1d6`, `2d4+1`, `3`) and group. The `/submit` form lists at most 25 items per region.
 
 ### Setting up Discord (once)
 
 1. **Developer Portal → General Information:** copy the **Public Key** into `DISCORD_PUBLIC_KEY` in the host's `.env`; the bot token goes in `DISCORD_BOT_TOKEN`. Restart the app.
 2. **Site → Settings → Discord bot:** use **Invite the bot** to add it to the server, then **Register slash commands**.
 3. **Developer Portal → General Information → Interactions Endpoint URL:** paste the URL shown in Settings (`https://<site>/api/discord/interactions`) and save; Discord checks it right away.
-4. **Manage teams:** create each team with a name and its god (Guthix, Saradomin, Zamorak, Armadyl, Bandos, Zaros or Seren; the colour starts as the god's). The bot creates the team's channel in a "NerdyKnights Risk" category and links it; renaming the team renames the channel. The bot needs **Manage Channels** for this (the invite link asks for it). Control who sees which channel with the category's and channels' permissions in Discord.
-5. **Settings → Discord channels:** optionally an announcements channel (captures, start/pause) and a review channel (each roll as it's applied, with a link to confirm it, for admins).
+4. **Manage teams:** create each team with a name and its god (Guthix, Saradomin, Zamorak, Armadyl, Bandos, Zaros or Seren; the colour starts as the god's). The bot creates the team's **role** (give it to the team's players: it decides their team) and the team's own channel in a "NerdyKnights Risk" category (team chat, and news like losing a region). Renaming the team renames both. The bot needs **Manage Roles** and **Manage Channels** (the invite link asks for them; if the bot was invited before, use the link again), and its own role must sit above the team roles.
+5. **Region channels:** Settings → **Create a channel for every map region** (in a "NerdyKnights Risk — Regions" category), or pick or create one per region in the Map builder. Renaming a region renames its channel. The bot needs **Create Public Threads** and **Send Messages in Threads** there.
+6. **Settings → Discord:** the staff role (default: a role named "staff"), and optionally an announcements channel (captures, start/pause) and a review channel (a link to each new claim's thread).
 
 ### Running the game (admins)
 
 1. **Starting land:** in the Map builder, select each team's starting territory and set "Held by". A team can only attack territories linked to land it holds.
 2. **Settings:** set HP regeneration, points and the HP after a capture; add the map credit.
 3. **Start the game** in Settings. While paused, `/submit` is refused and nothing regenerates or earns holding points; resuming doesn't pay out the paused time.
-4. **Players** use `/submit` in their team channel: the task and target come from autocomplete lists (only valid targets; their own land in the task's region shows as "yours: heal"), plus a screenshot. Posting in a team's channel puts them on that team. The roll is applied straight away and the bot replies with the roll card.
-5. **Submissions** (site): each applied roll with the Discord user, team, territory, item, dice and HP before → after. Check the screenshot, then **Confirm**, or **Deny** with a reason: the damage or healing is reversed, a capture goes back to the previous owner, and the points are taken back. If the territory has changed hands since, its owner and HP are left alone (the points still go) and the row says so. The team's channel is told what was undone.
-6. The public site updates live. On the map, click a team's score to highlight its land and list its territories (with heal tasks) and what it can attack (with the tasks that count); click a territory to see who can attack it, from where, and which tasks damage or heal it.
+4. **Players** use `/submit` in a region's channel. The form lists the items their team can use there (to attack, or to heal if they hold it); it isn't offered if the region isn't next to their land. They pick the item, attach a screenshot and send it; the bot opens a thread on the region channel with the claim, the screenshot and the buttons (pinging the staff role if one is set).
+5. **Staff** press **Approve & roll** (the dice are rolled, the roll card is posted in the thread, the buttons go, the thread is marked ✅) or **Deny** (they're asked why; the player is told in the thread; marked ❌). Only the staff role can press them. The same can be done on the site's **Submissions** page, which also lists every claim with the Discord user, team, region, item, dice and HP, and can **Undo** an approved roll: the damage or healing is reversed, a capture goes back to the previous owner, and the points are taken back (if the region has changed hands since, its owner and HP are left alone and the row says so).
+7. The public site updates live. On the map, click a team's score to highlight its land and list its regions (with heal items) and what it can attack (with the items that count); click a region to see who can attack it, from where, which items damage or heal it, and a link to its Discord channel.
 
 ### Rules in detail
 
 - Damage is the task's dice roll; only the HP actually left counts for damage points (no overkill points).
-- A task whose group is tied to a region only damages territories in that region (still only ones next to the team's land); `/submit` only offers those targets and checks them. The same tasks heal the team's own territories in that region, capped at max HP; healing earns no points. Tasks in no region attack anywhere but never heal. Deleting the region makes the group count anywhere; deleting a group makes its tasks ungrouped.
-- A capture sets the territory's owner to the attacking team and its HP to half its base HP, rounded up (or its base or max HP: a setting).
+- A region's items only count against that region; they heal it (capped at max HP, no points) when the claiming team holds it. Deleting the region makes its group count anywhere; deleting a group makes its items ungrouped.
+- A capture sets the region's owner to the attacking team and its HP to half its base HP, rounded up (or its base or max HP: a setting). A team that loses its last region is told in its channel that it can now attack anywhere.
+- Rules are checked when the claim is made and again when it's approved (the board may have changed in between); two approvals against one region apply one after the other.
 - Regeneration and holding points are applied in whole intervals by a ticker every minute; missed minutes (restarts) catch up, paused time doesn't.
 - Every change is in the event log (the public feed), and every point is in the points ledger, so totals can be traced.
 

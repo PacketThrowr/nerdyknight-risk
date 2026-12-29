@@ -4,7 +4,7 @@ import { tick } from "../src/game/engine.js";
 import { putClock } from "../src/game/settings.js";
 import type { LiveMessage } from "../src/game/bus.js";
 import { COMMANDS } from "../src/discord/interactions.js";
-import { fakeDiscord, fakeDiscordState, PLAYER, RIVAL, setup, setupWithUsers, signedInteraction, slash, testConfig, waitFor } from "./helpers.js";
+import { fakeDiscord, fakeDiscordState, interaction, PLAYER, RIVAL, setup, setupWithUsers, signedInteraction, STAFF_ROLE, testConfig, waitFor } from "./helpers.js";
 
 type Ctx = Awaited<ReturnType<typeof setupWithUsers>>;
 let ctx: Ctx | undefined;
@@ -13,11 +13,15 @@ afterEach(async () => {
   ctx = undefined;
 });
 
+// Team channels, region channels (one per map region, shared), others.
 const RED_CH = "500000000000000001";
 const BLUE_CH = "500000000000000002";
 const ANNOUNCE_CH = "500000000000000009";
 const REVIEW_CH = "500000000000000008";
-const STRING = 3, ATTACHMENT = 11;
+const CH = { A: "510000000000000001", B: "510000000000000002", C: "510000000000000003", D: "510000000000000004" };
+const OTHER_CH = "500000000000000099";
+const STAFF = { id: "700000000000000009", username: "staffer", global_name: "Staff Person" };
+const COMMAND = 2, COMPONENT = 3, MODAL_SUBMIT = 5;
 
 const png = (w = 300, h = 300) => sharp({ create: { width: w, height: h, channels: 3, background: { r: 10, g: 60, b: 90 } } }).png().toBuffer();
 
@@ -31,7 +35,9 @@ function multipart(file: Buffer, fields: Record<string, string>, filename = "sho
 
 const sq = (x: number, y = 10, s = 80): [number, number][] => [[x, y], [x + s, y], [x + s, y + s], [x, y + s]];
 
-// A board: A - B - C in a line, D on its own. Red (#red-knights) holds A; Blue (#blue-knights) holds D.
+// A board: A - B - C in a line, D on its own; each region has its Discord channel.
+// Red holds A; Blue holds D. Items: Whip belongs to B, Ahrim's hood to A,
+// Seed to C; Dice and Pet to no region.
 async function world(c: Ctx) {
   const inj = (method: string, url: string, payload?: unknown, cookies = c.admin) =>
     c.app.inject({ method: method as "POST", url, payload: payload as object, cookies });
@@ -40,54 +46,87 @@ async function world(c: Ctx) {
   await c.jobs.idle();
   const T: Record<string, { id: string }> = {};
   for (const [name, x] of [["A", 10], ["B", 200], ["C", 400], ["D", 700]] as const)
-    T[name] = (await inj("POST", "/api/admin/territories", { name, polygon: sq(x), baseHp: 10, maxHp: 15 })).json();
+    T[name] = (await inj("POST", "/api/admin/territories", { name, polygon: sq(x), baseHp: 10, maxHp: 15, discordChannelId: CH[name] })).json();
   await inj("POST", "/api/admin/links", { aId: T.A!.id, bId: T.B!.id });
   await inj("POST", "/api/admin/links", { aId: T.B!.id, bId: T.C!.id });
   const red = (await inj("POST", "/api/admin/teams", { name: "Red", god: "zamorak", color: "#c0392b", discordChannelId: RED_CH })).json();
   const blue = (await inj("POST", "/api/admin/teams", { name: "Blue", god: "saradomin", color: "#2e86de", discordChannelId: BLUE_CH })).json();
-  expect([red.discordChannelId, blue.discordChannelId]).toEqual([RED_CH, BLUE_CH]);
+  expect([red.roleError, blue.roleError]).toEqual([null, null]);
   expect((await inj("PATCH", `/api/admin/territories/${T.A!.id}/state`, { ownerTeamId: red.id })).statusCode).toBe(200);
   expect((await inj("PATCH", `/api/admin/territories/${T.D!.id}/state`, { ownerTeamId: blue.id })).statusCode).toBe(200);
-  const slayer = (await inj("POST", "/api/admin/task-groups", { name: "Slayer" })).json();
-  const five = (await inj("POST", "/api/admin/tasks", { name: "Whip", damage: "5", groupId: slayer.id })).json();
-  const big = (await inj("POST", "/api/admin/tasks", { name: "Pet", damage: "50" })).json();
+  const bGroup = (await inj("POST", "/api/admin/task-groups", { name: "B drops", territoryId: T.B!.id })).json();
+  const aGroup = (await inj("POST", "/api/admin/task-groups", { name: "A drops", territoryId: T.A!.id })).json();
+  const cGroup = (await inj("POST", "/api/admin/task-groups", { name: "C drops", territoryId: T.C!.id })).json();
+  const whip = (await inj("POST", "/api/admin/tasks", { name: "Whip", damage: "5", groupId: bGroup.id })).json();
+  const ahrim = (await inj("POST", "/api/admin/tasks", { name: "Ahrim's hood", damage: "3", groupId: aGroup.id })).json();
+  const seed = (await inj("POST", "/api/admin/tasks", { name: "Seed", damage: "4", groupId: cGroup.id })).json();
+  const pet = (await inj("POST", "/api/admin/tasks", { name: "Pet", damage: "50" })).json();
   const dice = (await inj("POST", "/api/admin/tasks", { name: "Dice", damage: "2d6+1" })).json();
-  return { T, red, blue, five, big, dice, inj };
+  return { T, red, blue, whip, ahrim, seed, pet, dice, bGroup, inj, redRole: [red.discordRoleId as string], blueRole: [blue.discordRoleId as string] };
 }
+type World = Awaited<ReturnType<typeof world>>;
 
 const start = (c: Ctx) => c.app.inject({ method: "POST", url: "/api/admin/game", cookies: c.admin, payload: { running: true } });
 const board = async (c: Ctx) => (await c.app.inject("/api/board")).json();
 const terr = async (c: Ctx, id: string) => (await board(c)).territories.find((t: { id: string }) => t.id === id);
-const confirm = (c: Ctx, id: string) => c.app.inject({ method: "POST", url: `/api/admin/submissions/${id}/confirm`, cookies: c.admin, payload: {} });
-const deny = (c: Ctx, id: string, reason = "Wrong drop") =>
-  c.app.inject({ method: "POST", url: `/api/admin/submissions/${id}/reject`, cookies: c.admin, payload: { reason } });
-const queue = async (c: Ctx, status = "applied") => (await c.app.inject({ url: `/api/admin/submissions?status=${status}`, cookies: c.admin })).json();
+const queue = async (c: Ctx, status = "pending") => (await c.app.inject({ url: `/api/admin/submissions?status=${status}`, cookies: c.admin })).json();
 const points = async (c: Ctx, teamId: string) => (await board(c)).teams.find((t: { id: string }) => t.id === teamId).points;
-const setDiscord = async (c: Ctx, inj: Awaited<ReturnType<typeof world>>["inj"], discord: Record<string, string | null>) => {
-  const current = (await inj("GET", "/api/admin/settings")).json();
-  await inj("PUT", "/api/admin/settings", { ...current, running: undefined, discord: { ...current.discord, ...discord } });
+const approveOnSite = (c: Ctx, id: string) => c.app.inject({ method: "POST", url: `/api/admin/submissions/${id}/approve`, cookies: c.admin, payload: {} });
+const rejectOnSite = (c: Ctx, id: string, reason = "Wrong drop") =>
+  c.app.inject({ method: "POST", url: `/api/admin/submissions/${id}/reject`, cookies: c.admin, payload: { reason } });
+const setDiscord = async (w: World, discord: Record<string, string | null>) => {
+  const current = (await w.inj("GET", "/api/admin/settings")).json();
+  await w.inj("PUT", "/api/admin/settings", { ...current, running: undefined, discord: { ...current.discord, ...discord } });
 };
-type Embed = { title: string; description: string; author?: { name: string }; image?: { url: string }; thumbnail?: { url: string }; footer?: { text: string } };
-const embedOf = (body: Record<string, unknown> | null) => (body!.embeds as Embed[])[0]!;
+type Embed = { title?: string; description?: string; author?: { name: string }; image?: { url: string }; thumbnail?: { url: string }; footer?: { text: string }; fields?: { name: string; value: string }[] };
+const embedOf = (body: Record<string, unknown>) => (body.embeds as Embed[])[0]!;
+type DUser = { id: string; username: string; global_name?: string | null };
+const send = async (c: Ctx, body: unknown) => (await c.app.inject(signedInteraction(body))).json();
 
+// A slash command, as a member with these roles.
+const cmd = (c: Ctx, name: string, channel: string, roles: string[], user: DUser = PLAYER) => send(c, interaction(COMMAND, channel, user, roles, { name }));
+
+// The /submit form sent back (item, screenshot, note); waits for the bot's reply.
 let shotSeq = 0;
-// /submit as Discord sends it; waits for the bot to finish its reply.
-type DiscordUser = { id: string; username: string; global_name?: string | null };
-async function submit(c: Ctx, opts: { taskId: string; territoryId: string; channel?: string; user?: DiscordUser; file?: Buffer; size?: number; note?: string }) {
-  const url = `https://cdn.discordapp.com/attachments/1/${++shotSeq}/shot.png`;
+async function claim(c: Ctx, opts: { territoryId: string; channel: string; taskId: string; roles: string[]; user?: DUser; file?: Buffer; size?: number; note?: string }) {
+  const url = `https://cdn.discordapp.com/ephemeral-attachments/1/${++shotSeq}/shot.png`;
   const file = opts.file ?? (await png());
   c.discord.attachments.set(url, file);
-  const options = [
-    { name: "task", type: STRING, value: opts.taskId },
-    { name: "target", type: STRING, value: opts.territoryId },
-    { name: "screenshot", type: ATTACHMENT, value: "a1" },
-    ...(opts.note ? [{ name: "note", type: STRING, value: opts.note }] : []),
+  const components = [
+    { type: 18, component: { type: 3, custom_id: "item", values: [opts.taskId] } },
+    { type: 18, component: { type: 19, custom_id: "screenshot", values: ["att1"] } },
+    { type: 18, component: { type: 4, custom_id: "note", value: opts.note ?? "" } },
   ];
-  const body = slash("submit", opts.channel ?? RED_CH, opts.user ?? PLAYER, options, { a1: { url, size: opts.size ?? file.length, filename: "shot.png" } });
-  const res = await c.app.inject(signedInteraction(body));
-  if (res.json().type !== 5) return { immediate: res.json(), reply: null as null | Record<string, unknown>, files: [] as { name: string; type: string; size: number; data: Buffer }[] };
+  const body = interaction(MODAL_SUBMIT, opts.channel, opts.user ?? PLAYER, opts.roles, {
+    custom_id: `claim:${opts.territoryId}`,
+    components,
+    resolved: { attachments: { att1: { id: "att1", url, size: opts.size ?? file.length, filename: "shot.png" } } },
+  });
+  const immediate = await send(c, body);
+  if (immediate.type !== 5) return { immediate, reply: null as null | Record<string, unknown> };
   const reply = await waitFor(() => c.discord.replies.find((r) => r.token === body.token));
-  return { immediate: res.json(), reply: reply.body, files: reply.files ?? [] };
+  return { immediate, reply: reply.body };
+}
+
+// A claim's thread and the message in it with the buttons.
+async function claimThread(c: Ctx, submissionId: string) {
+  const row = (await queue(c, "all")).submissions.find((s: { id: string }) => s.id === submissionId);
+  const thread = c.discord.threads.find((t) => row.threadUrl?.endsWith(`/${t.id}`))!;
+  const post = c.discord.messages.find((m) => m.channelId === thread.id)!;
+  return { thread, post };
+}
+const button = (c: Ctx, customId: string, channel: string, user: DUser = STAFF, roles = [STAFF_ROLE]) =>
+  send(c, interaction(COMPONENT, channel, user, roles, { custom_id: customId, component_type: 2 }));
+const denyForm = (c: Ctx, id: string, reason: string, channel: string, user: DUser = STAFF, roles = [STAFF_ROLE]) =>
+  send(c, interaction(MODAL_SUBMIT, channel, user, roles, { custom_id: `deny:${id}`, components: [{ type: 18, component: { type: 4, custom_id: "reason", value: reason } }] }));
+const rollIn = (c: Ctx, threadId: string) => waitFor(() => c.discord.messages.find((m) => m.channelId === threadId && m.files?.some((f) => f.name === "roll.png")));
+
+// A claim from Red against a region with an item, once its thread is up.
+async function redClaims(c: Ctx, w: World, taskId: string, target = "B", extra: { note?: string } = {}) {
+  const r = await claim(c, { territoryId: w.T[target]!.id, channel: CH[target as keyof typeof CH], taskId, roles: w.redRole, ...extra });
+  expect(r.reply!.content).toMatch(/Claim sent/);
+  const sub = (await queue(c)).submissions[0];
+  return { ...r, sub };
 }
 
 // ---------------------------------------------------------- the endpoint
@@ -112,222 +151,311 @@ test("interactions: without a public key the endpoint says so", async () => {
   }
 });
 
-test("commands only work in a team's channel; info commands answer there", async () => {
-  ctx = await setupWithUsers();
-  await world(ctx);
-  await start(ctx);
-  const other = (await ctx.app.inject(signedInteraction(slash("targets", "500000000000000099")))).json();
-  expect(other.data).toMatchObject({ flags: 64 });
-  expect(other.data.content).toMatch(/team's channel/);
+// ------------------------------------------------------------ commands
 
-  const targets = (await ctx.app.inject(signedInteraction(slash("targets", RED_CH)))).json();
-  expect(targets.data.content).toMatch(/Red\*\* can attack/);
-  expect(targets.data.content).toMatch(/\*\*B\*\* 10\/15 HP · unclaimed/);
-  expect(targets.data.content).not.toMatch(/\*\*C\*\*/);
-  const held = (await ctx.app.inject(signedInteraction(slash("territories", RED_CH)))).json();
-  expect(held.data.content).toMatch(/holds 1:[\s\S]*\*\*A\*\* 10\/15 HP/);
-  expect((await ctx.app.inject(signedInteraction(slash("tasks", "500000000000000099")))).json().data.content).toMatch(/__Slayer__\n• \*\*Whip\*\* — 5[\s\S]*__Other__ \(count anywhere\)/);
-  expect((await ctx.app.inject(signedInteraction(slash("standings", RED_CH)))).json().data.content).toMatch(/Standings:[\s\S]*Red/);
-  expect((await ctx.app.inject(signedInteraction(slash("targets", BLUE_CH)))).json().data.content).toMatch(/can't attack anything/);
+test("the team comes from the player's Discord role; info commands answer privately", async () => {
+  ctx = await setupWithUsers();
+  const w = await world(ctx);
+  await start(ctx);
+  expect((await cmd(ctx, "targets", OTHER_CH, [])).data.content).toMatch(/aren't on a team yet/);
+  expect((await cmd(ctx, "targets", OTHER_CH, [...w.redRole, ...w.blueRole])).data.content).toMatch(/more than one team's role/);
+
+  const targets = (await cmd(ctx, "targets", OTHER_CH, w.redRole)).data;
+  expect(targets.flags).toBe(64);
+  expect(targets.content).toMatch(/Red\*\* can attack:\n.*\*\*B\*\* 10\/15 HP · unclaimed <#510000000000000002>/);
+  expect(targets.content).not.toMatch(/\*\*C\*\*/);
+  expect((await cmd(ctx, "territories", OTHER_CH, w.redRole)).data.content).toMatch(/holds 1:[\s\S]*\*\*A\*\* 10\/15 HP <#510000000000000001>/);
+  expect((await cmd(ctx, "targets", OTHER_CH, w.blueRole)).data.content).toMatch(/can't attack anything/);
+  const tasks = (await cmd(ctx, "tasks", OTHER_CH, [])).data.content;
+  expect(tasks).toMatch(/__A__ <#510000000000000001>\n• \*\*Ahrim's hood\*\* — 3 · A drops[\s\S]*__B__ <#510000000000000002>\n• \*\*Whip\*\* — 5[\s\S]*__Any region__\n• \*\*Dice\*\*/);
+  expect((await cmd(ctx, "standings", OTHER_CH, [])).data.content).toMatch(/Standings:[\s\S]*Red/);
 });
 
-test("autocomplete: tasks by name, and only the channel team's valid targets", async () => {
+test("/submit in a region's channel opens a form with that region's items, a required screenshot and a note", async () => {
   ctx = await setupWithUsers();
-  const { T } = await world(ctx);
-  const ac = (channel: string, name: string, value: string) =>
-    ctx!.app.inject(signedInteraction(slash("submit", channel, PLAYER, [{ name, type: STRING, value, focused: true }], undefined, 4)));
-  const tasks = (await ac(RED_CH, "task", "wh")).json();
-  expect(tasks.type).toBe(8);
-  expect(tasks.data.choices).toEqual([{ name: "Whip (5) · Slayer", value: expect.any(String) }]);
-  // Searching by group name finds its tasks too.
-  expect((await ac(RED_CH, "task", "slay")).json().data.choices.map((c: { name: string }) => c.name)).toEqual(["Whip (5) · Slayer"]);
-  expect((await ac(RED_CH, "target", "")).json().data.choices).toEqual([{ name: "B — 10/15 HP (unclaimed)", value: T.B!.id }]);
-  expect((await ac(BLUE_CH, "target", "")).json().data.choices).toEqual([]);
-  expect((await ac("500000000000000099", "target", "")).json().data.choices).toEqual([]);
+  const w = await world(ctx);
+  expect((await cmd(ctx, "submit", CH.B, w.redRole)).data.content).toMatch(/paused/);
+  await start(ctx);
+  expect((await cmd(ctx, "submit", RED_CH, w.redRole)).data.content).toMatch(/Use \/submit in a region's channel/);
+  expect((await cmd(ctx, "submit", CH.B, [])).data.content).toMatch(/aren't on a team/);
+
+  const form = await cmd(ctx, "submit", CH.B, w.redRole);
+  expect(form.type).toBe(9);
+  expect(form.data).toMatchObject({ custom_id: `claim:${w.T.B!.id}`, title: "Attack: B" });
+  const [item, shot, note] = form.data.components;
+  expect(item).toMatchObject({ type: 18, label: "Item", description: "Attacks B (10/15 HP) for Red", component: { type: 3, custom_id: "item", required: true } });
+  // B's own items first, then items for any region; never another region's.
+  expect(item.component.options).toEqual([
+    { label: "Whip", value: w.whip.id, description: "🎲 5 · B drops" },
+    { label: "Dice", value: w.dice.id, description: "🎲 2d6+1 · any region" },
+    { label: "Pet", value: w.pet.id, description: "🎲 50 · any region" },
+  ]);
+  expect(shot).toMatchObject({ type: 18, label: "Screenshot", component: { type: 19, custom_id: "screenshot", min_values: 1, max_values: 1, required: true } });
+  expect(note).toMatchObject({ type: 18, component: { type: 4, custom_id: "note", required: false } });
+
+  // Red's own region: only its items, to heal it.
+  const own = await cmd(ctx, "submit", CH.A, w.redRole);
+  expect(own.data.title).toBe("Heal: A");
+  expect(own.data.components[0].component.options.map((o: { label: string }) => o.label)).toEqual(["Ahrim's hood"]);
+  // Not next to Red's land: refused before the form.
+  expect((await cmd(ctx, "submit", CH.C, w.redRole)).data.content).toMatch(/C\*\* isn't next to any region \*\*Red\*\* holds/);
 });
 
-// ------------------------------------------------------------- /submit
-
-test("/submit applies the roll at once and replies with the roll card; admins get a line to confirm", async () => {
-  ctx = await setupWithUsers({ rng: () => 0.5 }); // every d6 rolls 4
-  const { T, five, dice, red, inj } = await world(ctx);
-  await setDiscord(ctx, inj, { announceChannelId: ANNOUNCE_CH, reviewChannelId: REVIEW_CH });
-
-  const paused = await submit(ctx, { taskId: five.id, territoryId: T.B!.id });
-  expect(paused.reply!.content).toMatch(/paused/);
+test("a claim opens a thread in the region channel with the screenshot and staff's buttons; nothing is rolled yet", async () => {
+  ctx = await setupWithUsers();
+  const w = await world(ctx);
+  await setDiscord(w, { reviewChannelId: REVIEW_CH, staffRoleId: STAFF_ROLE });
   await start(ctx);
+  const r = await redClaims(ctx, w, w.whip.id, "B", { note: "gz me" });
+  expect(r.immediate).toEqual({ type: 5, data: { flags: 64 } });
+  const thread = ctx.discord.threads[0]!;
+  expect(r.reply!.content).toBe(`✅ Claim sent! Staff will review it in <#${thread.id}>; the dice are rolled when it's approved.`);
+  expect(thread).toMatchObject({ channelId: CH.B, name: "Red · Whip" });
 
-  const r = await submit(ctx, { taskId: dice.id, territoryId: T.B!.id, note: "gz me" });
-  expect(r.reply!.content).toBe(`<@${PLAYER.id}>`);
-  expect(r.reply!.allowed_mentions).toEqual({ users: [PLAYER.id] });
-  const e = embedOf(r.reply);
-  expect(e.author!.name).toBe("Red attacks B");
-  expect(e.title).toBe("🎲 Dice: 2d6+1 → 9");
-  expect(e.description).toContain("⚃ ⚃ + 1 = **9**");
-  expect(e.description).toContain("Damage: **9** · 10 → 1 / 15 HP");
-  expect(e.description).toContain("🛡️ **B holds** with **1**/15 HP left.");
-  expect(e.thumbnail!.url).toBe("http://localhost:8080/gods/zamorak.png");
-  expect(e.footer!.text).toBe("Applied now; an admin will confirm it. Note: gz me");
-  // The card: a PNG attached to the reply and shown in the embed.
-  expect(e.image!.url).toBe("attachment://roll.png");
-  expect(r.files.map((f) => [f.name, f.type])).toEqual([["roll.png", "image/png"]]);
-  expect(await sharp(r.files[0]!.data).metadata()).toMatchObject({ format: "png", width: 960, height: 440 });
+  // The post in the region channel the thread hangs off.
+  const starter = ctx.discord.messages.find((m) => m.id === thread.messageId)!;
+  expect(starter).toMatchObject({ channelId: CH.B, body: { content: `⚔️ **Red** attacks **B** with **Whip** (5) · <@${PLAYER.id}>` } });
+  // The claim in the thread: staff pinged, the details, the screenshot, the buttons.
+  const post = ctx.discord.messages.find((m) => m.channelId === thread.id)!;
+  expect(post.body.content).toBe(`<@&${STAFF_ROLE}> a claim to review:`);
+  expect(post.body.allowed_mentions).toEqual({ roles: [STAFF_ROLE] });
+  const e = embedOf(post.body);
+  expect(e.fields!.map((f) => `${f.name}: ${f.value}`)).toEqual([`Player: <@${PLAYER.id}>`, "Team: Red", "Attacks: B · 10/15 HP", "Item: Whip (B drops)", "Dice: 🎲 5", "Note: gz me"]);
+  expect(e.image!.url).toBe("attachment://screenshot.png");
+  expect(post.files!.map((f) => [f.name, f.type])).toEqual([["screenshot.png", "image/png"]]);
+  expect(post.body.components).toEqual([
+    {
+      type: 1,
+      components: [
+        { type: 2, style: 3, label: "Approve & roll", emoji: { name: "🎲" }, custom_id: `approve:${r.sub.id}` },
+        { type: 2, style: 4, label: "Deny", custom_id: `deny:${r.sub.id}` },
+      ],
+    },
+  ]);
+  expect(ctx.discord.messages.find((m) => m.channelId === REVIEW_CH)!.body.content).toBe(`📥 **Red** · **Whip** against **B**: review in <#${thread.id}>`);
 
-  // On the board straight away, and in the admins' queue to confirm.
-  expect(await terr(ctx, T.B!.id)).toMatchObject({ currentHp: 1, ownerTeamId: null });
-  expect(await points(ctx, red.id)).toBe(9);
-  const q = await queue(ctx);
-  expect(q.submissions).toHaveLength(1);
-  expect(q.submissions[0]).toMatchObject({
-    status: "applied",
-    source: "discord",
-    note: "gz me",
-    player: { name: "Player One", username: "player", discordId: PLAYER.id },
-    team: { name: "Red", god: "zamorak" },
-    task: { name: "Dice" },
+  // Waiting for staff: on the site's queue, the board untouched.
+  expect(r.sub).toMatchObject({
+    status: "pending",
+    player: { name: "Player One", discordId: PLAYER.id },
+    team: { name: "Red" },
+    task: { name: "Whip" },
     territory: { name: "B" },
-    result: { kind: "attack", dice: "2d6+1", rolls: [4, 4], total: 9, amount: 9, hpBefore: 10, hpAfter: 1, captured: false },
+    result: null,
+    threadUrl: `https://discord.com/channels/111111111111111111/${thread.id}`,
   });
-  const users = (await inj("GET", "/api/admin/users")).json();
-  expect(users.find((u: { username: string; teamId: string | null }) => u.username === "player" && u.teamId === red.id)).toBeTruthy();
-  const review = await waitFor(() => ctx!.discord.messages.find((m) => m.channelId === REVIEW_CH));
-  expect(String(review.body.content)).toMatch(/Player One\*\* \(Red\) · \*\*Dice\*\* · 2d6\+1 → 9: hits \*\*B\*\* for 9 \(10 → 1\/15 HP\)\. Applied; confirm or deny: .*#\/submissions/);
-  // The roll is the reply: nothing extra in the team's channel.
-  await new Promise((res) => setTimeout(res, 100));
-  expect(ctx.discord.messages.filter((m) => m.channelId === RED_CH)).toEqual([]);
-
-  // Confirming takes it out of the queue; it can't be confirmed or denied again.
-  expect((await confirm(ctx, q.submissions[0].id)).json()).toEqual({ ok: true });
-  expect((await queue(ctx)).submissions).toEqual([]);
-  expect((await queue(ctx, "all")).submissions[0]).toMatchObject({ status: "confirmed", reviewerName: expect.any(String) });
-  expect((await confirm(ctx, q.submissions[0].id)).json().error).toMatch(/already confirmed/);
-  expect((await deny(ctx, q.submissions[0].id)).statusCode).toBe(409);
-  expect((await ctx.app.inject({ method: "POST", url: `/api/admin/submissions/${q.submissions[0].id}/confirm`, cookies: ctx.nonAdmin })).statusCode).toBe(403);
+  expect((await terr(ctx, w.T.B!.id)).currentHp).toBe(10);
+  const users = (await w.inj("GET", "/api/admin/users")).json();
+  expect(users.find((u: { username: string; teamId: string | null }) => u.username === "player" && u.teamId === w.red.id)).toBeTruthy();
 });
 
-test("/submit: refuses bad targets, non-images and oversized files, with a reason", async () => {
+test("claims are refused with a reason: bad screenshots, missing items, another region's items", async () => {
   ctx = await setupWithUsers();
-  const { T, five } = await world(ctx);
+  const w = await world(ctx);
   await start(ctx);
-  expect((await submit(ctx, { taskId: five.id, territoryId: T.C!.id })).reply!.content).toMatch(/C isn't next to any territory your team holds/);
-  expect((await submit(ctx, { taskId: five.id, territoryId: T.A!.id })).reply!.content).toMatch(/A already belongs to this team\. Only tasks from a region's group can heal/);
-  expect((await submit(ctx, { taskId: five.id, territoryId: T.B!.id, file: Buffer.from("not an image") })).reply!.content).toMatch(/PNG, JPEG or WebP/);
-  const big = await submit(ctx, { taskId: five.id, territoryId: T.B!.id, size: 20 * 1024 * 1024 });
-  expect(big.immediate.data.content).toMatch(/too large/);
-  const freeText = await ctx.app.inject(signedInteraction(slash("submit", RED_CH, PLAYER, [
-    { name: "task", type: STRING, value: "abyssal whip" },
-    { name: "target", type: STRING, value: T.B!.id },
-    { name: "screenshot", type: ATTACHMENT, value: "a1" },
-  ], { a1: { url: "https://cdn.discordapp.com/x.png", size: 10, filename: "x.png" } })));
-  expect(freeText.json().data.content).toMatch(/Pick the task from the list/);
+  const at = (taskId: string, extra: Partial<Parameters<typeof claim>[1]> = {}) => claim(ctx!, { territoryId: w.T.B!.id, channel: CH.B, taskId, roles: w.redRole, ...extra });
+  expect((await at(w.whip.id, { file: Buffer.from("not an image") })).reply!.content).toMatch(/PNG, JPEG or WebP/);
+  expect((await at(w.whip.id, { size: 20 * 1024 * 1024 })).immediate.data.content).toMatch(/too large/);
+  expect((await at("nope")).immediate.data.content).toMatch(/Pick an item/);
+  expect((await at(w.seed.id)).reply!.content).toMatch(/That item belongs to C, so it only counts there/);
+  expect((await at(w.whip.id, { roles: [] })).immediate.data.content).toMatch(/aren't on a team/);
+  expect((await claim(ctx, { territoryId: w.T.C!.id, channel: CH.C, taskId: w.seed.id, roles: w.redRole })).reply!.content).toMatch(/C isn't next to any region your team holds/);
   expect((await queue(ctx, "all")).submissions).toEqual([]);
-  expect((await terr(ctx, T.B!.id)).currentHp).toBe(10);
+  expect(ctx.discord.threads).toEqual([]);
 });
 
 test("screenshots: admins only", async () => {
   ctx = await setupWithUsers();
-  const { T, five } = await world(ctx);
+  const w = await world(ctx);
   await start(ctx);
-  await submit(ctx, { taskId: five.id, territoryId: T.B!.id });
-  const url = (await queue(ctx)).submissions[0].screenshotUrl;
-  const res = await ctx.app.inject({ url, cookies: ctx.admin });
+  const { sub } = await redClaims(ctx, w, w.whip.id);
+  const res = await ctx.app.inject({ url: sub.screenshotUrl, cookies: ctx.admin });
   expect(res.statusCode).toBe(200);
   expect(res.headers["content-type"]).toBe("image/png");
-  expect((await ctx.app.inject({ url, cookies: ctx.nonAdmin })).statusCode).toBe(404);
-  expect((await ctx.app.inject({ url })).statusCode).toBe(401);
+  expect((await ctx.app.inject({ url: sub.screenshotUrl, cookies: ctx.nonAdmin })).statusCode).toBe(404);
+  expect((await ctx.app.inject({ url: sub.screenshotUrl })).statusCode).toBe(401);
 });
 
-// ------------------------------------------------- captures and the results
+// --------------------------------------------------------- staff review
 
-test("at 0 HP the attacker takes the territory at half its base HP; the loser and the announcements hear", async () => {
-  ctx = await setupWithUsers();
-  const { T, five, red, blue, inj } = await world(ctx);
-  await setDiscord(ctx, inj, { announceChannelId: ANNOUNCE_CH });
+test("only staff can press the buttons; Approve rolls and posts the roll card in the thread", async () => {
+  ctx = await setupWithUsers({ rng: () => 0.5 }); // every d6 rolls 4
+  const w = await world(ctx);
   await start(ctx);
+  const { sub } = await redClaims(ctx, w, w.dice.id);
+  const { thread, post } = await claimThread(ctx, sub.id);
 
-  await submit(ctx, { taskId: five.id, territoryId: T.B!.id });
-  const cap = await submit(ctx, { taskId: five.id, territoryId: T.B!.id });
-  expect(embedOf(cap.reply).description).toContain("🏴 **CAPTURED!** Red takes **B** with 5/15 HP.");
-  expect(await terr(ctx, T.B!.id)).toMatchObject({ ownerTeamId: red.id, currentHp: 5 }); // half of base 10
-  const announce = await waitFor(() => ctx!.discord.messages.find((m) => m.channelId === ANNOUNCE_CH && JSON.stringify(m.body).includes("captured")));
-  expect(embedOf(announce.body)).toMatchObject({ title: "🏴 Red captured B!", description: "It was unclaimed; it now holds 5 HP." });
-  expect((await board(ctx)).teams.find((t: { id: string }) => t.id === red.id)).toMatchObject({ points: 20, held: 2 });
+  // Not staff: refused, privately.
+  const refused = await button(ctx, `approve:${sub.id}`, thread.id, PLAYER, w.redRole);
+  expect(refused).toMatchObject({ type: 4, data: { flags: 64, content: "Only staff can approve or deny claims." } });
+  // Staff (no staff role set, so a role named "Staff"): acknowledged; the roll follows.
+  expect(await button(ctx, `approve:${sub.id}`, thread.id)).toEqual({ type: 6 });
+  const roll = await rollIn(ctx, thread.id);
+  expect(roll.body.content).toBe(`<@${PLAYER.id}>`);
+  const e = embedOf(roll.body);
+  expect(e.author!.name).toBe("Red attacks B");
+  expect(e.title).toBe("🎲 Dice: 2d6+1 → 9");
+  expect(e.description).toBe("⚃ ⚃ + 1 = **9**\nDamage: **9** · 10 → 1 / 15 HP\n🛡️ **B holds** with **1**/15 HP left.");
+  expect(e.fields).toEqual([{ name: "Result", value: "✅ Hit", inline: true }]);
+  expect(e.footer!.text).toBe("Approved by Staff Person");
+  expect(e.image!.url).toBe("attachment://roll.png");
+  expect(await sharp(roll.files!.find((f) => f.name === "roll.png")!.data).metadata()).toMatchObject({ format: "png", width: 960, height: 440 });
 
-  // Blue takes B back: Red's channel hears about it.
-  await inj("PATCH", `/api/admin/territories/${T.C!.id}/state`, { ownerTeamId: blue.id });
-  const back = await submit(ctx, { taskId: five.id, territoryId: T.B!.id, channel: BLUE_CH, user: RIVAL });
-  expect(embedOf(back.reply).description).toContain("🏴 **CAPTURED!** Blue takes **B** from Red with 5/15 HP.");
-  const lost = await waitFor(() => ctx!.discord.messages.find((m) => m.channelId === RED_CH && JSON.stringify(m.body).includes("took B from you")));
-  expect(embedOf(lost.body).description).toBe("Taken from **Red**; it now holds 5 HP.");
+  // The claim loses its buttons and says so; the thread is marked.
+  const edit = await waitFor(() => ctx!.discord.edits.find((x) => x.messageId === post.id));
+  expect(edit.body).toEqual({ content: "✅ **Approved** by Staff Person: the roll is below.", components: [], allowed_mentions: { parse: [] } });
+  await waitFor(() => ctx!.discord.channels.find((c) => c.id === thread.id && c.name === "✅ Red · Dice"));
+
+  expect(await terr(ctx, w.T.B!.id)).toMatchObject({ currentHp: 1 });
+  expect(await points(ctx, w.red.id)).toBe(9);
+  expect((await queue(ctx, "all")).submissions[0]).toMatchObject({ status: "approved", reviewerName: "Staff Person", result: { rolls: [4, 4], total: 9 } });
+  // Too late for anyone else.
+  expect((await button(ctx, `approve:${sub.id}`, thread.id)).data.content).toBe("That claim was already approved.");
+  expect((await approveOnSite(ctx, sub.id)).json().error).toMatch(/already approved/);
 });
 
-test("overkill doesn't earn damage points beyond the HP that was left", async () => {
+test("a configured staff role replaces the name rule", async () => {
   ctx = await setupWithUsers();
-  const { T, big, red } = await world(ctx);
+  const w = await world(ctx);
+  const OTHER_STAFF = "800000000000000077";
+  await setDiscord(w, { staffRoleId: OTHER_STAFF });
   await start(ctx);
-  const r = await submit(ctx, { taskId: big.id, territoryId: T.B!.id });
-  expect((await queue(ctx)).submissions[0].result).toMatchObject({ total: 50, amount: 10, hpBefore: 10, captured: true });
-  expect(embedOf(r.reply).description).toContain("Damage: **10** · 10 → 0 HP");
-  expect(await points(ctx, red.id)).toBe(10 + 10);
+  const { sub } = await redClaims(ctx, w, w.whip.id);
+  const { thread } = await claimThread(ctx, sub.id);
+  expect((await button(ctx, `approve:${sub.id}`, thread.id)).data.content).toMatch(/Only staff/);
+  expect(await button(ctx, `approve:${sub.id}`, thread.id, STAFF, [OTHER_STAFF])).toEqual({ type: 6 });
+  await rollIn(ctx, thread.id);
 });
 
-// --------------------------------------------------------------- denying
-
-test("denying an attack gives the HP and points back and tells the team what was undone", async () => {
+test("Deny asks staff why, then tells the player in the thread; nothing changes on the board", async () => {
   ctx = await setupWithUsers();
-  const { T, five, red, inj } = await world(ctx);
-  await setDiscord(ctx, inj, { announceChannelId: ANNOUNCE_CH });
+  const w = await world(ctx);
   await start(ctx);
-  await submit(ctx, { taskId: five.id, territoryId: T.B!.id });
-  const s = (await queue(ctx)).submissions[0];
-  expect((await ctx.app.inject({ method: "POST", url: `/api/admin/submissions/${s.id}/reject`, cookies: ctx.admin, payload: {} })).statusCode).toBe(400);
-  expect((await ctx.app.inject({ method: "POST", url: `/api/admin/submissions/${s.id}/reject`, cookies: ctx.nonAdmin, payload: { reason: "x" } })).statusCode).toBe(403);
-  expect((await deny(ctx, s.id, "Screenshot is cropped")).statusCode).toBe(200);
-  expect((await terr(ctx, T.B!.id)).currentHp).toBe(10);
-  expect(await points(ctx, red.id)).toBe(0);
-  const msg = await waitFor(() => ctx!.discord.messages.find((m) => m.channelId === RED_CH));
-  expect(msg.body.content).toBe(`❌ <@${PLAYER.id}>, your **Whip** claim was denied: Screenshot is cropped\n↩️ Undone: **B** HP: 5 → 10. Points from it were removed.`);
-  expect((await queue(ctx, "all")).submissions[0]).toMatchObject({ status: "rejected", rejectReason: "Screenshot is cropped", revertNote: null });
-  expect((await deny(ctx, s.id)).json().error).toMatch(/already rejected/);
-  expect((await ctx.app.inject("/api/events")).json()[0]).toMatchObject({ type: "rejected" });
+  const { sub } = await redClaims(ctx, w, w.whip.id);
+  const { thread, post } = await claimThread(ctx, sub.id);
+  const form = await button(ctx, `deny:${sub.id}`, thread.id);
+  expect(form).toMatchObject({ type: 9, data: { custom_id: `deny:${sub.id}`, title: "Deny this claim", components: [{ type: 18, component: { type: 4, custom_id: "reason", required: true } }] } });
+  expect((await denyForm(ctx, sub.id, "Screenshot is cropped", thread.id, PLAYER, w.redRole)).data.content).toMatch(/Only staff/);
+  expect(await denyForm(ctx, sub.id, "Screenshot is cropped", thread.id)).toEqual({ type: 6 });
+  const msg = await waitFor(() => ctx!.discord.messages.find((m) => m.channelId === thread.id && String(m.body.content).startsWith("❌")));
+  expect(msg.body.content).toBe(`❌ <@${PLAYER.id}>, your **Whip** claim was denied by Staff Person: Screenshot is cropped`);
+  const edit = await waitFor(() => ctx!.discord.edits.find((x) => x.messageId === post.id));
+  expect(edit.body.content).toBe("❌ **Denied** by Staff Person: Screenshot is cropped");
+  expect(edit.body.components).toEqual([]);
+  expect((await terr(ctx, w.T.B!.id)).currentHp).toBe(10);
+  expect((await queue(ctx, "all")).submissions[0]).toMatchObject({ status: "rejected", rejectReason: "Screenshot is cropped" });
+  expect((await button(ctx, `deny:${sub.id}`, thread.id)).data.content).toBe("That claim was already rejected.");
 });
 
-test("denying a capture hands the territory back to its owner", async () => {
+// ------------------------------------------------------- the game rules
+
+test("at 0 HP the attacker takes the region at half its base HP; a team left with nothing can attack anywhere", async () => {
   ctx = await setupWithUsers();
-  const { T, five, big, red, blue, inj } = await world(ctx);
-  await setDiscord(ctx, inj, { announceChannelId: ANNOUNCE_CH });
-  await inj("PATCH", `/api/admin/territories/${T.C!.id}/state`, { ownerTeamId: blue.id, currentHp: 7 });
+  const w = await world(ctx);
+  await setDiscord(w, { announceChannelId: ANNOUNCE_CH });
+  // Blue holds only B.
+  await w.inj("PATCH", `/api/admin/territories/${w.T.D!.id}/state`, { ownerTeamId: null });
+  await w.inj("PATCH", `/api/admin/territories/${w.T.B!.id}/state`, { ownerTeamId: w.blue.id });
   await start(ctx);
-  await submit(ctx, { taskId: big.id, territoryId: T.B!.id }); // Red takes B
-  await submit(ctx, { taskId: big.id, territoryId: T.C!.id }); // ...and C, from Blue
-  expect(await terr(ctx, T.C!.id)).toMatchObject({ ownerTeamId: red.id, currentHp: 5 });
-  const before = await points(ctx, red.id);
-  const capC = (await queue(ctx)).submissions.find((x: { territory: { id: string } }) => x.territory.id === T.C!.id);
-  await deny(ctx, capC.id, "Not a pet");
-  expect(await terr(ctx, T.C!.id)).toMatchObject({ ownerTeamId: blue.id, currentHp: 7 });
-  expect(await points(ctx, red.id)).toBe(before - 7 - 10);
-  const msg = await waitFor(() => ctx!.discord.messages.find((m) => m.channelId === RED_CH && String(m.body.content).includes("denied")));
-  expect(msg.body.content).toContain("↩️ Undone: **C** goes back to **Blue** at 7 HP.");
+  const { sub } = await redClaims(ctx, w, w.pet.id);
+  const { thread } = await claimThread(ctx, sub.id);
+  await button(ctx, `approve:${sub.id}`, thread.id);
+  const roll = await rollIn(ctx, thread.id);
+  expect(embedOf(roll.body).description).toContain("Damage: **10** · 10 → 0 HP\n🏴 **CAPTURED!** Red takes **B** from Blue with 5/15 HP.");
+  expect(embedOf(roll.body).fields).toEqual([{ name: "Result", value: "✅ Success: the region is taken!", inline: true }]);
+  expect(await terr(ctx, w.T.B!.id)).toMatchObject({ ownerTeamId: w.red.id, currentHp: 5 }); // half of base 10
+  expect(await points(ctx, w.red.id)).toBe(10 + 10); // damage (no overkill) + capture
+
+  const announce = await waitFor(() => ctx!.discord.messages.find((m) => m.channelId === ANNOUNCE_CH && m.body.embeds));
+  expect(embedOf(announce.body)).toMatchObject({ title: "🏴 Red captured B!", description: "Taken from **Blue**; it now holds 5 HP." });
+  const lost = await waitFor(() => ctx!.discord.messages.find((m) => m.channelId === BLUE_CH));
+  expect(embedOf(lost.body).description).toBe("Taken from **Blue**; it now holds 5 HP.\nThat was your last region: you can now attack **any** region to get back in.");
+
+  // Blue, with no land, may attack anything, even far from anything.
+  expect((await cmd(ctx, "targets", OTHER_CH, w.blueRole, RIVAL)).data.content).toMatch(/holds no land, so it can attack any region/);
+  expect((await cmd(ctx, "submit", CH.C, w.blueRole, RIVAL)).type).toBe(9);
+  const back = await claim(ctx, { territoryId: w.T.C!.id, channel: CH.C, taskId: w.seed.id, roles: w.blueRole, user: RIVAL });
+  expect(back.reply!.content).toMatch(/Claim sent/);
+});
+
+test("a region's own items heal it for its owner, up to max HP", async () => {
+  ctx = await setupWithUsers();
+  const w = await world(ctx);
+  await start(ctx);
+  await w.inj("PATCH", `/api/admin/territories/${w.T.A!.id}/state`, { currentHp: 5 });
+  await claim(ctx, { territoryId: w.T.A!.id, channel: CH.A, taskId: w.ahrim.id, roles: w.redRole });
+  const sub = (await queue(ctx)).submissions[0];
+  const { thread } = await claimThread(ctx, sub.id);
+  expect(ctx.discord.messages.find((m) => m.id === thread.messageId)!.body.content).toBe(`💚 **Red** heals **A** with **Ahrim's hood** (3) · <@${PLAYER.id}>`);
+  await button(ctx, `approve:${sub.id}`, thread.id);
+  const roll = await rollIn(ctx, thread.id);
+  expect(embedOf(roll.body).author!.name).toBe("Red heals A");
+  expect(embedOf(roll.body).description).toContain("Healing: **3** · 5 → 8 / 15 HP\n💚 **Healed +3**: A is at 8/15 HP.");
+  expect(await terr(ctx, w.T.A!.id)).toMatchObject({ currentHp: 8 });
+  expect(await points(ctx, w.red.id)).toBe(0);
+
+  await w.inj("PATCH", `/api/admin/territories/${w.T.A!.id}/state`, { currentHp: 14 });
+  await claim(ctx, { territoryId: w.T.A!.id, channel: CH.A, taskId: w.ahrim.id, roles: w.redRole });
+  const capped = (await queue(ctx)).submissions[0];
+  expect((await approveOnSite(ctx, capped.id)).json()).toMatchObject({ kind: "heal", total: 3, amount: 1, hpBefore: 14, hpAfter: 15 });
+  // Items for any region never heal.
+  expect((await claim(ctx, { territoryId: w.T.A!.id, channel: CH.A, taskId: w.pet.id, roles: w.redRole })).reply!.content).toMatch(/Only A's own items heal it/);
+});
+
+test("on the site: approving posts the roll in the thread; undoing an approved roll reverses it", async () => {
+  ctx = await setupWithUsers();
+  const w = await world(ctx);
+  await setDiscord(w, { announceChannelId: ANNOUNCE_CH });
+  await w.inj("PATCH", `/api/admin/territories/${w.T.C!.id}/state`, { ownerTeamId: w.blue.id, currentHp: 7 });
+  await start(ctx);
+  const { sub } = await redClaims(ctx, w, w.whip.id);
+  const { thread, post } = await claimThread(ctx, sub.id);
+  expect((await approveOnSite(ctx, sub.id)).json()).toMatchObject({ kind: "attack", amount: 5, hpBefore: 10, hpAfter: 5 });
+  await rollIn(ctx, thread.id);
+  await waitFor(() => ctx!.discord.edits.find((x) => x.messageId === post.id && String(x.body.content).startsWith("✅ **Approved**")));
+  expect(await points(ctx, w.red.id)).toBe(5);
+
+  expect((await rejectOnSite(ctx, sub.id, "Wrong account")).statusCode).toBe(200);
+  expect((await terr(ctx, w.T.B!.id)).currentHp).toBe(10);
+  expect(await points(ctx, w.red.id)).toBe(0);
+  const msg = await waitFor(() => ctx!.discord.messages.find((m) => m.channelId === thread.id && String(m.body.content).startsWith("❌")));
+  expect(msg.body.content).toMatch(new RegExp(`^❌ <@${PLAYER.id}>, your \\*\\*Whip\\*\\* claim was undone by .+: Wrong account\\n↩️ Undone: \\*\\*B\\*\\* HP: 5 → 10\\. Points from it were removed\\.$`));
+
+  // Undoing a capture hands the region back.
+  const cap = await redClaims(ctx, w, w.pet.id);
+  await approveOnSite(ctx, cap.sub.id); // Red takes B
+  const capC = await redClaims(ctx, w, w.seed.id, "C");
+  await w.inj("PATCH", `/api/admin/territories/${w.T.C!.id}/state`, { currentHp: 4 });
+  expect((await approveOnSite(ctx, capC.sub.id)).json()).toMatchObject({ captured: true });
+  expect(await terr(ctx, w.T.C!.id)).toMatchObject({ ownerTeamId: w.red.id, currentHp: 5 });
+  await rejectOnSite(ctx, capC.sub.id, "Not a seed");
+  expect(await terr(ctx, w.T.C!.id)).toMatchObject({ ownerTeamId: w.blue.id, currentHp: 4 });
   await waitFor(() => ctx!.discord.messages.find((m) => m.channelId === ANNOUNCE_CH && String(m.body.content).includes("overturned")));
-
-  // Once a territory has changed hands since, its owner stays; the points still go.
-  await submit(ctx, { taskId: five.id, territoryId: T.C!.id }); // 7 -> 2, Blue still owns it
-  const hit = (await queue(ctx)).submissions.find((x: { territory: { id: string }; result: { hpBefore: number } }) => x.territory.id === T.C!.id && x.result.hpBefore === 7);
-  await inj("PATCH", `/api/admin/territories/${T.C!.id}/state`, { ownerTeamId: red.id, currentHp: 2 });
-  const p = await points(ctx, red.id);
-  await deny(ctx, hit.id);
-  expect(await terr(ctx, T.C!.id)).toMatchObject({ ownerTeamId: red.id, currentHp: 2 });
-  expect(await points(ctx, red.id)).toBe(p - 5);
-  expect((await queue(ctx, "all")).submissions.find((x: { id: string }) => x.id === hit.id).revertNote).toMatch(/C has changed hands since/);
 });
 
-test("dice tasks roll with the server's rng", async () => {
-  ctx = await setupWithUsers({ rng: () => 0.99 }); // every d6 rolls 6
-  const { T, dice } = await world(ctx);
+test("two approvals at once against the same region apply one after the other", async () => {
+  ctx = await setupWithUsers();
+  const w = await world(ctx);
   await start(ctx);
-  const r = await submit(ctx, { taskId: dice.id, territoryId: T.B!.id });
-  expect(embedOf(r.reply).description).toContain("⚅ ⚅ + 1 = **13**");
-  expect((await queue(ctx)).submissions[0].result).toMatchObject({ dice: "2d6+1", rolls: [6, 6], total: 13, captured: true, hpAfter: 5 });
+  await redClaims(ctx, w, w.whip.id);
+  await redClaims(ctx, w, w.whip.id);
+  const [a, b] = (await queue(ctx)).submissions;
+  const results = (await Promise.all([approveOnSite(ctx, a.id), approveOnSite(ctx, b.id)])).map((r) => r.json()).sort((x, y) => y.hpBefore - x.hpBefore);
+  expect(results.map((r) => r.hpBefore)).toEqual([10, 5]);
+  expect(results[1].captured).toBe(true);
+});
+
+test("live bus: an approval publishes its events and a board refresh", async () => {
+  ctx = await setupWithUsers();
+  const w = await world(ctx);
+  await start(ctx);
+  const { sub } = await redClaims(ctx, w, w.whip.id);
+  const seen: LiveMessage[] = [];
+  const stop = ctx.bus.subscribe((m) => seen.push(m));
+  await approveOnSite(ctx, sub.id);
+  stop();
+  expect(seen.some((m) => m.kind === "board")).toBe(true);
+  expect(seen.some((m) => m.kind === "event" && (m.event as { type: string }).type === "attack")).toBe(true);
 });
 
 // ----------------------------------------------------------- the clock
@@ -358,52 +486,143 @@ test("regeneration and holding points: whole intervals, only while running, no c
 
 // ------------------------------------------------------ admin settings
 
-test("settings: validated (including Discord channel ids), and they change the rules", async () => {
+test("settings: validated (including Discord ids), and they change the rules", async () => {
   ctx = await setupWithUsers();
-  const { T, big, red } = await world(ctx);
+  const w = await world(ctx);
   const put = (payload: unknown) => ctx!.app.inject({ method: "PUT", url: "/api/admin/settings", cookies: ctx!.admin, payload: payload as object });
   const current = (await ctx.app.inject({ url: "/api/admin/settings", cookies: ctx.admin })).json();
-  expect(current).toMatchObject({ running: false, regen: { amount: 1, everyMinutes: 60 }, points: { perCapture: 10 }, capture: { hpAfterCapture: "half" }, discord: { announceChannelId: null } });
+  expect(current).toMatchObject({
+    running: false,
+    regen: { amount: 1, everyMinutes: 60 },
+    points: { perCapture: 10 },
+    capture: { hpAfterCapture: "half" },
+    discord: { announceChannelId: null, staffRoleId: null },
+  });
   expect((await put({ ...current, regen: { ...current.regen, everyMinutes: 0 } })).statusCode).toBe(400);
-  expect((await put({ ...current, discord: { announceChannelId: "general", reviewChannelId: null } })).json().error).toMatch(/Discord id/);
+  expect((await put({ ...current, discord: { ...current.discord, announceChannelId: "general" } })).json().error).toMatch(/Discord id/);
+  expect((await put({ ...current, discord: { ...current.discord, staffRoleId: "staff" } })).json().error).toMatch(/Discord id/);
   const next = { regen: current.regen, points: { perCapture: 100, perDamage: 0, perTerritoryPerHour: 3 }, capture: { hpAfterCapture: "max" }, discord: current.discord };
   expect((await put(next)).json()).toMatchObject({ ...next, running: false });
   expect((await ctx.app.inject({ method: "PUT", url: "/api/admin/settings", cookies: ctx.nonAdmin, payload: next })).statusCode).toBe(403);
+  expect((await put({ ...next, capture: { hpAfterCapture: "all" } })).statusCode).toBe(400);
 
   await start(ctx);
-  await submit(ctx, { taskId: big.id, territoryId: T.B!.id });
-  expect(await terr(ctx, T.B!.id)).toMatchObject({ ownerTeamId: red.id, currentHp: 15 });
-  expect((await board(ctx)).teams.find((t: { id: string }) => t.id === red.id).points).toBe(100);
-  expect((await put({ ...next, capture: { hpAfterCapture: "half" } })).statusCode).toBe(200);
-  expect((await put({ ...next, capture: { hpAfterCapture: "all" } })).statusCode).toBe(400);
+  const { sub } = await redClaims(ctx, w, w.pet.id);
+  await approveOnSite(ctx, sub.id);
+  expect(await terr(ctx, w.T.B!.id)).toMatchObject({ ownerTeamId: w.red.id, currentHp: 15 });
+  expect(await points(ctx, w.red.id)).toBe(100);
 });
 
-test("teams: one Discord channel per team", async () => {
+// ---------------------------------------------------- teams, roles, channels
+
+test("creating a team picks its god and colour, and creates its Discord role and channel", async () => {
   ctx = await setupWithUsers();
-  const { blue, inj } = await world(ctx);
-  const res = await inj("PATCH", `/api/admin/teams/${blue.id}`, { discordChannelId: RED_CH });
-  expect(res.statusCode).toBe(409);
-  expect(res.json().error).toMatch(/already another team's/);
-  expect((await inj("PATCH", `/api/admin/teams/${blue.id}`, { discordChannelId: "blue" })).statusCode).toBe(400);
-  expect((await inj("PATCH", `/api/admin/teams/${blue.id}`, { discordChannelId: null })).json().discordChannelId).toBeNull();
+  const inj = (method: string, url: string, payload?: unknown) => ctx!.app.inject({ method: method as "POST", url, payload: payload as object, cookies: ctx!.admin });
+  const res = await inj("POST", "/api/admin/teams", { name: "Zammy's Finest!", god: "zamorak" });
+  expect(res.statusCode).toBe(201);
+  const team = res.json();
+  expect(team).toMatchObject({ name: "Zammy's Finest!", god: "zamorak", color: "#c62828", channelError: null, roleError: null });
+  expect(ctx.discord.roles.find((r) => r.id === team.discordRoleId)).toMatchObject({ name: "Zammy's Finest!", color: 0xc62828 });
+  const channel = ctx.discord.channels.find((c) => c.id === team.discordChannelId)!;
+  const category = ctx.discord.channels.find((c) => c.id === channel.parent_id)!;
+  expect(channel).toMatchObject({ name: "zammy-s-finest", type: 0 });
+  expect(channel.topic).toMatch(/Zammy's Finest!, aligned with Zamorak\. Your team's own chat/);
+  expect(category).toMatchObject({ name: "NerdyKnights Risk", type: 4 });
+
+  // The next team goes in the same category; the board shows the god.
+  const second = (await inj("POST", "/api/admin/teams", { name: "Sara Squad", god: "saradomin", color: "#123456" })).json();
+  expect(ctx.discord.channels.find((c) => c.id === second.discordChannelId)!.parent_id).toBe(category.id);
+  expect(ctx.discord.channels.filter((c) => c.type === 4 && c.name === "NerdyKnights Risk")).toHaveLength(1);
+  expect((await board(ctx)).teams.map((t: { god: string }) => t.god).sort()).toEqual(["saradomin", "zamorak"]);
+
+  // Renaming or recolouring the team updates the channel and the role.
+  const renamed = (await inj("PATCH", `/api/admin/teams/${team.id}`, { name: "Red Horde", color: "#ff0000" })).json();
+  expect(renamed).toMatchObject({ channelError: null, roleError: null });
+  expect(channel.name).toBe("red-horde");
+  expect(ctx.discord.roles.find((r) => r.id === team.discordRoleId)).toMatchObject({ name: "Red Horde", color: 0xff0000 });
+
+  // One role per team.
+  expect((await inj("PATCH", `/api/admin/teams/${second.id}`, { discordRoleId: team.discordRoleId })).statusCode).toBe(409);
+  expect((await inj("PATCH", `/api/admin/teams/${second.id}`, { discordRoleId: "staff" })).statusCode).toBe(400);
   const list = (await inj("GET", "/api/admin/teams")).json();
-  expect(list.map((t: { name: string; discordChannelId: string | null }) => [t.name, t.discordChannelId])).toEqual([["Blue", null], ["Red", RED_CH]]);
-  expect((await ctx.app.inject({ url: "/api/admin/teams", cookies: ctx.nonAdmin })).statusCode).toBe(403);
-  // The public board doesn't expose channels.
-  expect(JSON.stringify((await board(ctx)).teams)).not.toContain(RED_CH);
+  expect(list.find((t: { id: string }) => t.id === team.id).discordRoleId).toBe(team.discordRoleId);
+
+  expect((await inj("POST", "/api/admin/teams", { name: "No God" })).statusCode).toBe(400);
+  expect((await inj("POST", "/api/admin/teams", { name: "Bad", god: "jagex" })).statusCode).toBe(400);
 });
 
-test("admin Discord page: bot status, the server's text channels, command registration", async () => {
+test("if Discord refuses, the team is still created and the reasons given; the role and channel can be made later", async () => {
+  ctx = await setupWithUsers();
+  ctx.discord.canManageChannels = false;
+  ctx.discord.canManageRoles = false;
+  const res = await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "Bandos Boys", god: "bandos" } });
+  expect(res.statusCode).toBe(201);
+  expect(res.json()).toMatchObject({ discordChannelId: null, discordRoleId: null, channelError: expect.stringMatching(/Manage Channels/), roleError: expect.stringMatching(/Manage Roles/) });
+
+  ctx.discord.canManageChannels = true;
+  ctx.discord.canManageRoles = true;
+  const made = await ctx.app.inject({ method: "POST", url: `/api/admin/teams/${res.json().id}/channel`, cookies: ctx.admin });
+  expect(ctx.discord.channels.find((c) => c.id === made.json().discordChannelId)!.name).toBe("bandos-boys");
+  const role = await ctx.app.inject({ method: "POST", url: `/api/admin/teams/${res.json().id}/role`, cookies: ctx.admin });
+  expect(ctx.discord.roles.find((r) => r.id === role.json().discordRoleId)!.name).toBe("Bandos Boys");
+  expect((await ctx.app.inject({ method: "POST", url: `/api/admin/teams/${res.json().id}/role`, cookies: ctx.nonAdmin })).statusCode).toBe(403);
+});
+
+test("a deleted team category is replaced", async () => {
+  ctx = await setupWithUsers();
+  await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "One", god: "guthix" } });
+  const firstCat = ctx.discord.channels.find((c) => c.type === 4 && c.name === "NerdyKnights Risk")!;
+  ctx.discord.channels = ctx.discord.channels.filter((c) => c.id !== firstCat.id); // deleted in Discord
+  const two = (await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "Two", god: "seren" } })).json();
+  const parent = ctx.discord.channels.find((c) => c.id === two.discordChannelId)!.parent_id;
+  expect(parent).not.toBe(firstCat.id);
+  expect(ctx.discord.channels.find((c) => c.id === parent)!.name).toBe("NerdyKnights Risk");
+});
+
+test("region channels: one per map region, made in bulk or one at a time, renamed with the region", async () => {
+  ctx = await setupWithUsers();
+  const inj = (method: string, url: string, payload?: unknown) => ctx!.app.inject({ method: method as "POST", url, payload: payload as object, cookies: ctx!.admin });
+  const up = multipart(await png(1000, 600), { name: "W" }, "w.png");
+  await ctx.app.inject({ method: "POST", url: "/api/admin/maps", cookies: ctx.admin, ...up });
+  await ctx.jobs.idle();
+  const lumb = (await inj("POST", "/api/admin/territories", { name: "Lumbridge", polygon: sq(10) })).json();
+  const fortis = (await inj("POST", "/api/admin/territories", { name: "Fortis Colosseum", polygon: sq(200) })).json();
+  expect((await inj("POST", "/api/admin/territories/channels")).json()).toEqual({ created: ["Fortis Colosseum", "Lumbridge"], error: null });
+  const chOf = async (id: string) => {
+    const b = await board(ctx!);
+    return ctx!.discord.channels.find((c) => c.id === b.territories.find((t: { id: string }) => t.id === id).discordChannelId)!;
+  };
+  expect(await chOf(fortis.id)).toMatchObject({ name: "fortis-colosseum", type: 0 });
+  expect((await chOf(fortis.id)).topic).toMatch(/Fortis Colosseum's items\? Use \/submit here/);
+  expect(ctx.discord.channels.find((c) => c.id === ctx!.discord.channels.find((x) => x.name === "lumbridge")!.parent_id)!.name).toBe("NerdyKnights Risk — Regions");
+  expect((await board(ctx)).discordGuildId).toBe("111111111111111111");
+  expect((await inj("POST", "/api/admin/territories/channels")).json()).toEqual({ created: [], error: null });
+
+  expect((await inj("PATCH", `/api/admin/territories/${lumb.id}`, { name: "Lumbridge Swamp" })).json().channelError).toBeNull();
+  expect((await chOf(lumb.id)).name).toBe("lumbridge-swamp");
+  // One region per channel, and never a team's channel.
+  expect((await inj("PATCH", `/api/admin/territories/${lumb.id}`, { discordChannelId: (await chOf(fortis.id)).id })).statusCode).toBe(409);
+  const team = (await inj("POST", "/api/admin/teams", { name: "Red", god: "zamorak" })).json();
+  expect((await inj("PATCH", `/api/admin/territories/${lumb.id}`, { discordChannelId: team.discordChannelId })).statusCode).toBe(409);
+  expect((await inj("POST", `/api/admin/territories/${lumb.id}/channel`)).statusCode).toBe(200);
+  expect((await ctx.app.inject({ method: "POST", url: "/api/admin/territories/channels", cookies: ctx.nonAdmin })).statusCode).toBe(403);
+});
+
+test("admin Discord page: bot status, the server's text channels and roles, command registration", async () => {
   ctx = await setupWithUsers();
   const status = (await ctx.app.inject({ url: "/api/admin/discord", cookies: ctx.admin })).json();
   expect(status).toMatchObject({ tokenSet: true, publicKeySet: true, error: null, bot: { username: "NerdyKnights Risk" }, guild: { name: "NerdyKnights" } });
   expect(status.interactionsUrl).toBe("http://localhost:8080/api/discord/interactions");
   expect(status.inviteUrl).toMatch(/scope=bot\+applications\.commands/);
+  // Manage Channels, Manage Roles and the thread permissions are in the invite.
+  const perms = BigInt(new URL(status.inviteUrl).searchParams.get("permissions")!);
+  for (const bit of [4n, 28n, 35n, 38n]) expect(perms & (1n << bit)).not.toBe(0n);
   expect(status.channels).toEqual([
     { id: "500000000000000009", name: "announcements", category: null },
     { id: "500000000000000001", name: "red-knights", category: "Teams" },
     { id: "500000000000000002", name: "blue-knights", category: "Teams" },
   ]);
+  expect(status.roles).toEqual([{ id: STAFF_ROLE, name: "Staff", color: null }]);
   const reg = await ctx.app.inject({ method: "POST", url: "/api/admin/discord/commands", cookies: ctx.admin });
   expect(reg.json().registered).toEqual(["submit", "targets", "territories", "tasks", "standings"]);
   expect(ctx.discord.commands).toEqual(COMMANDS);
@@ -423,213 +642,38 @@ test("admin overrides: owner and HP, bounded, logged", async () => {
   expect(feed.slice(0, 2).map((e: { type: string }) => e.type)).toEqual(["admin_hp", "admin_owner"]);
 });
 
-test("public: tasks list and map credit", async () => {
+test("public: items with their map region, region channels, map credit; no website submissions", async () => {
   ctx = await setupWithUsers();
-  await world(ctx);
-  // Grouped first (by group name), ungrouped last.
+  const { T } = await world(ctx);
   const list = (await ctx.app.inject("/api/tasks")).json();
-  expect(list.map((t: { name: string; group: { name: string } | null }) => [t.name, t.group?.name ?? null])).toEqual([["Whip", "Slayer"], ["Dice", null], ["Pet", null]]);
+  expect(list.map((t: { name: string; group: { name: string } | null; territory: { name: string } | null }) => [t.name, t.group?.name ?? null, t.territory?.name ?? null])).toEqual([
+    ["Ahrim's hood", "A drops", "A"],
+    ["Whip", "B drops", "B"],
+    ["Seed", "C drops", "C"],
+    ["Dice", null, null],
+    ["Pet", null, null],
+  ]);
+  expect((await board(ctx)).territories.find((t: { id: string }) => t.id === T.B!.id).discordChannelId).toBe(CH.B);
   const id = (await board(ctx)).map.id;
   await ctx.app.inject({ method: "PATCH", url: `/api/admin/maps/${id}`, cookies: ctx.admin, payload: { credit: "Map: OSRS Wiki (CC BY-NC-SA 3.0) · © Jagex" } });
   expect((await board(ctx)).map.credit).toBe("Map: OSRS Wiki (CC BY-NC-SA 3.0) · © Jagex");
-  // Players don't submit on the website any more.
   expect((await ctx.app.inject({ method: "POST", url: "/api/submissions", cookies: ctx.nonAdmin })).statusCode).toBe(404);
-  expect((await ctx.app.inject({ url: "/api/play", cookies: ctx.nonAdmin })).statusCode).toBe(404);
+  // The public board doesn't expose team channels.
+  expect(JSON.stringify((await board(ctx)).teams)).not.toContain(RED_CH);
 });
 
-test("live bus: a submission publishes its events and a board refresh", async () => {
+test("item groups: unique names, real regions; deleting a region or group frees the items", async () => {
   ctx = await setupWithUsers();
-  const { T, five } = await world(ctx);
-  await start(ctx);
-  const seen: LiveMessage[] = [];
-  const stop = ctx.bus.subscribe((m) => seen.push(m));
-  await submit(ctx, { taskId: five.id, territoryId: T.B!.id });
-  stop();
-  expect(seen.some((m) => m.kind === "board")).toBe(true);
-  expect(seen.some((m) => m.kind === "event" && (m.event as { type: string }).type === "attack")).toBe(true);
-});
-
-test("two submissions at once against the same territory apply one after the other", async () => {
-  ctx = await setupWithUsers();
-  const { T, five } = await world(ctx);
-  await start(ctx);
-  const both = await Promise.all([
-    submit(ctx, { taskId: five.id, territoryId: T.B!.id }),
-    submit(ctx, { taskId: five.id, territoryId: T.B!.id, user: { id: "300000000000000077", username: "third" } }),
-  ]);
-  expect(both.map((b) => b.reply!.content)).toEqual([`<@${PLAYER.id}>`, "<@300000000000000077>"]);
-  type R = { hpBefore: number; captured: boolean };
-  const results: R[] = (await queue(ctx)).submissions.map((s: { result: R }) => s.result).sort((x: R, y: R) => y.hpBefore - x.hpBefore);
-  expect(results.map((r) => r.hpBefore)).toEqual([10, 5]);
-  expect(results[1]!.captured).toBe(true);
-});
-
-// ------------------------------------------------------- teams and gods
-
-test("creating a team picks its god, takes the god's colour, and creates its Discord channel", async () => {
-  ctx = await setupWithUsers();
-  const inj = (method: string, url: string, payload?: unknown) => ctx!.app.inject({ method: method as "POST", url, payload: payload as object, cookies: ctx!.admin });
-  const res = await inj("POST", "/api/admin/teams", { name: "Zammy's Finest!", god: "zamorak" });
-  expect(res.statusCode).toBe(201);
-  const team = res.json();
-  expect(team).toMatchObject({ name: "Zammy's Finest!", god: "zamorak", color: "#c62828", channelError: null });
-  const channel = ctx.discord.channels.find((c) => c.id === team.discordChannelId)!;
-  const category = ctx.discord.channels.find((c) => c.id === channel.parent_id)!;
-  expect(channel).toMatchObject({ name: "zammy-s-finest", type: 0 });
-  expect(channel.topic).toMatch(/Zammy's Finest!, aligned with Zamorak\. Use \/submit here/);
-  expect(category).toMatchObject({ name: "NerdyKnights Risk", type: 4 });
-
-  // The next team goes in the same category; the board shows the god.
-  const second = (await inj("POST", "/api/admin/teams", { name: "Sara Squad", god: "saradomin", color: "#123456" })).json();
-  expect(ctx.discord.channels.find((c) => c.id === second.discordChannelId)!.parent_id).toBe(category.id);
-  expect(second.color).toBe("#123456");
-  expect(ctx.discord.channels.filter((c) => c.type === 4 && c.name === "NerdyKnights Risk")).toHaveLength(1);
-  expect((await board(ctx)).teams.map((t: { god: string }) => t.god).sort()).toEqual(["saradomin", "zamorak"]);
-
-  // Renaming the team renames the channel.
-  const renamed = (await inj("PATCH", `/api/admin/teams/${team.id}`, { name: "Red Horde" })).json();
-  expect(renamed.channelError).toBeNull();
-  expect(channel.name).toBe("red-horde");
-
-  expect((await inj("POST", "/api/admin/teams", { name: "No God" })).statusCode).toBe(400);
-  expect((await inj("POST", "/api/admin/teams", { name: "Bad", god: "jagex" })).statusCode).toBe(400);
-});
-
-test("if Discord refuses, the team is still created and the reason is given; the channel can be made later", async () => {
-  ctx = await setupWithUsers();
-  ctx.discord.canManageChannels = false;
-  const res = await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "Bandos Boys", god: "bandos" } });
-  expect(res.statusCode).toBe(201);
-  expect(res.json()).toMatchObject({ discordChannelId: null, channelError: expect.stringMatching(/Manage Channels/) });
-
-  ctx.discord.canManageChannels = true;
-  const made = await ctx.app.inject({ method: "POST", url: `/api/admin/teams/${res.json().id}/channel`, cookies: ctx.admin });
-  expect(made.statusCode).toBe(200);
-  expect(ctx.discord.channels.find((c) => c.id === made.json().discordChannelId)!.name).toBe("bandos-boys");
-  expect((await ctx.app.inject({ method: "POST", url: `/api/admin/teams/${res.json().id}/channel`, cookies: ctx.nonAdmin })).statusCode).toBe(403);
-});
-
-test("a deleted team category is replaced", async () => {
-  ctx = await setupWithUsers();
-  await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "One", god: "guthix" } });
-  const firstCat = ctx.discord.channels.find((c) => c.type === 4 && c.name === "NerdyKnights Risk")!;
-  ctx.discord.channels = ctx.discord.channels.filter((c) => c.id !== firstCat.id); // deleted in Discord
-  const two = (await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "Two", god: "seren" } })).json();
-  const parent = ctx.discord.channels.find((c) => c.id === two.discordChannelId)!.parent_id;
-  expect(parent).not.toBe(firstCat.id);
-  expect(ctx.discord.channels.find((c) => c.id === parent)!.name).toBe("NerdyKnights Risk");
-});
-
-// ------------------------------------------------- task groups and regions
-
-// B is in Misthalin, C in Asgarnia; "Corrupted Gauntlet" tasks count only in Asgarnia.
-async function regionWorld(c: Ctx) {
-  const w = await world(c);
-  const { inj, T } = w;
-  const misthalin = (await inj("POST", "/api/admin/regions", { name: "Misthalin" })).json();
-  const asgarnia = (await inj("POST", "/api/admin/regions", { name: "Asgarnia" })).json();
-  await inj("PATCH", `/api/admin/territories/${T.B!.id}`, { regionId: misthalin.id });
-  await inj("PATCH", `/api/admin/territories/${T.C!.id}`, { regionId: asgarnia.id });
-  const cg = (await inj("POST", "/api/admin/task-groups", { name: "Corrupted Gauntlet", regionId: asgarnia.id })).json();
-  const seed = (await inj("POST", "/api/admin/tasks", { name: "Enhanced weapon seed", damage: "4", groupId: cg.id })).json();
-  return { ...w, misthalin, asgarnia, cg, seed };
-}
-
-const targetChoices = async (c: Ctx, taskId?: string) =>
-  (
-    await c.app.inject(
-      signedInteraction(
-        slash("submit", RED_CH, PLAYER, [...(taskId ? [{ name: "task", type: STRING, value: taskId }] : []), { name: "target", type: STRING, value: "", focused: true }], undefined, 4),
-      ),
-    )
-  ).json().data.choices.map((x: { name: string }) => x.name.split(" — ")[0]);
-
-test("a group's tasks only count against its region: autocomplete and /submit agree", async () => {
-  ctx = await setupWithUsers();
-  const { T, seed, big, five } = await regionWorld(ctx);
-  await start(ctx);
-
-  // Red holds A (no region), next to B (Misthalin). The Gauntlet seed counts only in Asgarnia: no targets yet.
-  expect(await targetChoices(ctx)).toEqual(["B"]);
-  expect(await targetChoices(ctx, five.id)).toEqual(["B"]); // Slayer has no region: anywhere
-  expect(await targetChoices(ctx, seed.id)).toEqual([]);
-  const refused = await submit(ctx, { taskId: seed.id, territoryId: T.B!.id });
-  expect(refused.reply!.content).toMatch(/only counts against territories in Asgarnia, and B isn't there/);
-
-  // Red takes B; now C (Asgarnia) borders Red's land.
-  await submit(ctx, { taskId: big.id, territoryId: T.B!.id });
-  expect(await targetChoices(ctx, seed.id)).toEqual(["C"]);
-  const ok = await submit(ctx, { taskId: seed.id, territoryId: T.C!.id });
-  expect(embedOf(ok.reply).title).toBe("🎲 Enhanced weapon seed: 4 → 4");
-  expect(await terr(ctx, T.C!.id)).toMatchObject({ currentHp: 6 });
-});
-
-test("a drop from a region the team holds land in heals it, up to max HP; denying takes the healing back", async () => {
-  ctx = await setupWithUsers();
-  const { T, big, five, seed, misthalin, red, inj } = await regionWorld(ctx);
-  const barrows = (await inj("POST", "/api/admin/task-groups", { name: "Barrows", regionId: misthalin.id })).json();
-  const ahrim = (await inj("POST", "/api/admin/tasks", { name: "Ahrim's hood", damage: "3", groupId: barrows.id })).json();
-  await start(ctx);
-  await submit(ctx, { taskId: big.id, territoryId: T.B!.id }); // Red takes B (Misthalin) at 5 HP
-  expect(await terr(ctx, T.B!.id)).toMatchObject({ ownerTeamId: red.id, currentHp: 5 });
-
-  // A Barrows drop can heal B (Red's, in Misthalin); the autocomplete says so.
-  const choices = (
-    await ctx.app.inject(
-      signedInteraction(slash("submit", RED_CH, PLAYER, [{ name: "task", type: STRING, value: ahrim.id }, { name: "target", type: STRING, value: "", focused: true }], undefined, 4)),
-    )
-  ).json().data.choices;
-  expect(choices).toEqual([{ name: "B — 5/15 HP (yours: heal)", value: T.B!.id }]);
-  const pts = await points(ctx, red.id);
-  const healed = await submit(ctx, { taskId: ahrim.id, territoryId: T.B!.id });
-  const e = embedOf(healed.reply);
-  expect(e.author!.name).toBe("Red heals B");
-  expect(e.description).toContain("Healing: **3** · 5 → 8 / 15 HP");
-  expect(e.description).toContain("💚 **Healed +3** — B is at 8/15 HP.");
-  expect(await terr(ctx, T.B!.id)).toMatchObject({ currentHp: 8 });
-  expect(await points(ctx, red.id)).toBe(pts); // healing earns no damage points
-  expect((await ctx.app.inject("/api/events")).json()[0]).toMatchObject({ type: "heal", data: { healed: 3, hpBefore: 5, hpAfter: 8 } });
-
-  // Capped at max HP.
-  await inj("PATCH", `/api/admin/territories/${T.B!.id}/state`, { currentHp: 14 });
-  await submit(ctx, { taskId: ahrim.id, territoryId: T.B!.id });
-  expect(await terr(ctx, T.B!.id)).toMatchObject({ currentHp: 15 });
-  const capped = (await queue(ctx)).submissions[0];
-  expect(capped.result).toMatchObject({ kind: "heal", total: 3, amount: 1, hpBefore: 14, hpAfter: 15 });
-  const full = await submit(ctx, { taskId: ahrim.id, territoryId: T.B!.id });
-  expect(embedOf(full.reply).description).toContain("💚 B was already at full HP.");
-
-  // Denying the capped heal takes back only what it healed.
-  await deny(ctx, capped.id);
-  expect(await terr(ctx, T.B!.id)).toMatchObject({ currentHp: 14 });
-
-  // Only a region's tasks heal, and only in that region.
-  expect((await submit(ctx, { taskId: five.id, territoryId: T.B!.id })).reply!.content).toMatch(/Only tasks from a region's group can heal/);
-  expect((await submit(ctx, { taskId: seed.id, territoryId: T.B!.id })).reply!.content).toMatch(/heals only your land in Asgarnia/);
-});
-
-test("task groups: unique names, real regions; deleting a region or group frees the tasks", async () => {
-  ctx = await setupWithUsers();
-  const { T, seed, cg, asgarnia, inj } = await regionWorld(ctx);
-  expect((await inj("POST", "/api/admin/task-groups", { name: "Corrupted Gauntlet" })).statusCode).toBe(409);
-  expect((await inj("POST", "/api/admin/task-groups", { name: "X", regionId: "00000000-0000-0000-0000-000000000000" })).statusCode).toBe(400);
-  expect((await inj("POST", "/api/admin/tasks", { name: "Y", damage: "1", groupId: "00000000-0000-0000-0000-000000000000" })).statusCode).toBe(400);
+  const { T, whip, bGroup, inj } = await world(ctx);
+  expect((await inj("POST", "/api/admin/task-groups", { name: "B drops" })).statusCode).toBe(409);
+  expect((await inj("POST", "/api/admin/task-groups", { name: "X", territoryId: "00000000-0000-0000-0000-000000000000" })).statusCode).toBe(400);
   expect((await ctx.app.inject({ url: "/api/admin/task-groups", cookies: ctx.nonAdmin })).statusCode).toBe(403);
-  const groups = (await inj("GET", "/api/admin/task-groups")).json();
-  expect(groups.find((g: { id: string }) => g.id === cg.id)).toMatchObject({ name: "Corrupted Gauntlet", regionName: "Asgarnia" });
+  expect((await inj("GET", "/api/admin/task-groups")).json().find((g: { id: string }) => g.id === bGroup.id)).toMatchObject({ name: "B drops", territoryName: "B" });
 
-  // The public list shows where the seed counts.
-  const pub = (await ctx.app.inject("/api/tasks")).json().find((t: { id: string }) => t.id === seed.id);
-  expect(pub).toMatchObject({ group: { name: "Corrupted Gauntlet" }, region: { name: "Asgarnia" } });
-
-  // Deleting the region: the group stays, linked to nothing, so the seed counts anywhere.
-  await inj("DELETE", `/api/admin/regions/${asgarnia.id}`);
-  expect((await inj("GET", "/api/admin/task-groups")).json().find((g: { id: string }) => g.id === cg.id).regionId).toBeNull();
-  await start(ctx);
-  expect(await targetChoices(ctx, seed.id)).toEqual(["B"]);
-
-  // Deleting the group: the task stays, ungrouped.
-  await inj("DELETE", `/api/admin/task-groups/${cg.id}`);
-  expect((await inj("GET", "/api/admin/tasks")).json().find((t: { id: string }) => t.id === seed.id).groupId).toBeNull();
-  void T;
+  // Deleting the region: the group stays, belonging nowhere, so its items count in any region.
+  await inj("DELETE", `/api/admin/territories/${T.B!.id}`);
+  expect((await inj("GET", "/api/admin/task-groups")).json().find((g: { id: string }) => g.id === bGroup.id).territoryId).toBeNull();
+  // Deleting the group: the item stays, ungrouped.
+  await inj("DELETE", `/api/admin/task-groups/${bGroup.id}`);
+  expect((await inj("GET", "/api/admin/tasks")).json().find((t: { id: string }) => t.id === whip.id).groupId).toBeNull();
 });
