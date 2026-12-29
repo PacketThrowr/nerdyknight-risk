@@ -193,6 +193,25 @@ await admin.waitForSelector("text=Regions dealt out");
 log("dealt:", (await admin.locator(".push-list li").allInnerTexts()).filter((x) => x.includes("touching")));
 await admin.screenshot({ path: `${OUT}/settings-deal.png` });
 
+// Settings: event dates, hidden points, time notices.
+await admin.goto(BASE + "/#/settings");
+await admin.waitForSelector('input[aria-label="Event start"]');
+const inTwoDays = new Date(Date.now() + 50 * 3600_000);
+const local = (d) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+await admin.fill('input[aria-label="Event start"]', local(new Date(Date.now() - 3600_000)));
+await admin.fill('input[aria-label="Event end"]', local(inTwoDays));
+await admin.check('text=Hide team points from players');
+await admin.check('[aria-label="Which team chats"] label:has-text("Red Knights") input');
+await admin.click('button:has-text("Save event settings")');
+await admin.waitForSelector("text=Event settings saved");
+const saved = await api("/api/admin/settings");
+log("event saved:", JSON.stringify({ event: !!saved.event.endAt, hidePoints: saved.display.hidePoints, notify: saved.notify.teamIds.length }));
+await admin.screenshot({ path: `${OUT}/settings-event.png`, fullPage: true });
+await watcher.reload();
+await watcher.waitForSelector(".score-row");
+log("public scoreboard:", (await watcher.locator(".score-overlay").innerText()).replace(/\s+/g, " "));
+await watcher.screenshot({ path: `${OUT}/public-hidden.png` });
+
 // Public Tasks page.
 const tasksPage = await page(null);
 await tasksPage.goto(BASE + "/#/tasks");

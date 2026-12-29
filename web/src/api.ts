@@ -51,7 +51,8 @@ export interface Team {
   color: string;
   god: string;
   members: number;
-  points: number;
+  // null when an admin has hidden points (the site shows ???).
+  points: number | null;
   held: number;
 }
 
@@ -61,7 +62,7 @@ export interface Board {
   territories: Territory[];
   links: [string, string][];
   teams: Team[];
-  game: { running: boolean };
+  game: { running: boolean; startAt: string | null; endAt: string | null; pointsHidden: boolean };
   discordGuildId: string | null;
 }
 
@@ -192,6 +193,9 @@ export interface GameSettings {
   points: { perCapture: number; perDamage: number; perTerritoryPerHour: number };
   capture: { hpAfterCapture: "half" | "base" | "max" };
   setup: { minConnected: number };
+  display: { hidePoints: boolean };
+  event: { startAt: string | null; endAt: string | null };
+  notify: { teamIds: string[]; start: boolean; h48: boolean; h24: boolean; end: boolean };
   discord: {
     announceChannelId: string | null;
     reviewChannelId: string | null;

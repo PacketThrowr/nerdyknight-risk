@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { PushPanel } from "../components/PushPanel";
-import { api, ApiError, fetchBoard, type BoardMap, type DiscordStatus, type GameSettings } from "../api";
+import { api, ApiError, fetchBoard, type AdminTeam, type BoardMap, type DiscordStatus, type GameSettings } from "../api";
 
 // Admins: start/pause the game and set the rules.
 export function Settings() {
@@ -10,6 +10,10 @@ export function Settings() {
   const [credit, setCredit] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<string | null>(null);
+  const [teamList, setTeamList] = useState<AdminTeam[]>([]);
+  useEffect(() => {
+    api.get<AdminTeam[]>("/api/admin/teams").then(setTeamList, () => {});
+  }, []);
   const [dealt, setDealt] = useState<{ team: string; regions: number; touching: number }[] | null>(null);
 
   const reload = useCallback(async () => {
@@ -57,6 +61,76 @@ export function Settings() {
         <button className={`btn ${s.running ? "btn-danger" : "btn-primary"}`} onClick={() => act(() => api.post("/api/admin/game", { running: !s.running }), s.running ? "Game paused." : "Game started.")}>
           {s.running ? "Pause the game" : "Start the game"}
         </button>
+
+        <h4>Event dates</h4>
+        <p className="muted small">The game starts itself at the start time and stops at the end time (you can still start or pause it by hand). The map shows a countdown.</p>
+        <div className="dt-row">
+          <label>
+            Starts
+            <input type="datetime-local" value={toLocalInput(s.event.startAt)} onChange={(e) => setS({ ...s, event: { ...s.event, startAt: fromLocalInput(e.target.value) } })} aria-label="Event start" />
+          </label>
+          <label>
+            Ends
+            <input type="datetime-local" value={toLocalInput(s.event.endAt)} onChange={(e) => setS({ ...s, event: { ...s.event, endAt: fromLocalInput(e.target.value) } })} aria-label="Event end" />
+          </label>
+          <span className="muted small">Your time zone ({Intl.DateTimeFormat().resolvedOptions().timeZone})</span>
+        </div>
+
+        <h4>Scoreboard</h4>
+        <label className="check">
+          <input type="checkbox" checked={s.display.hidePoints} onChange={(e) => setS({ ...s, display: { hidePoints: e.target.checked } })} />
+          Hide team points from players (the map, Teams page and /standings show ???; you still see them, marked 🔒)
+        </label>
+
+        <h4>Time notices in team chats</h4>
+        <div className="check-grid" aria-label="Which notices">
+          {(
+            [
+              ["start", "When it starts"],
+              ["h48", "48 hours left"],
+              ["h24", "24 hours left"],
+              ["end", "When it ends"],
+            ] as const
+          ).map(([k, label]) => (
+            <label key={k}>
+              <input type="checkbox" checked={s.notify[k]} onChange={(e) => setS({ ...s, notify: { ...s.notify, [k]: e.target.checked } })} />
+              {label}
+            </label>
+          ))}
+        </div>
+        <p className="muted small">Sent to these teams' chats (each team's own channel, made by Push to Discord):</p>
+        <div className="check-grid" aria-label="Which team chats">
+          {teamList.length === 0 && <span className="muted small">No teams yet.</span>}
+          {teamList.map((t) => (
+            <label key={t.id}>
+              <input
+                type="checkbox"
+                checked={s.notify.teamIds.includes(t.id)}
+                onChange={(e) =>
+                  setS({ ...s, notify: { ...s.notify, teamIds: e.target.checked ? [...s.notify.teamIds, t.id] : s.notify.teamIds.filter((x) => x !== t.id) } })
+                }
+              />
+              {t.name}
+              {!t.discordChannelId && <span className="muted small">(no chat yet)</span>}
+            </label>
+          ))}
+          {teamList.length > 1 && (
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setS({ ...s, notify: { ...s.notify, teamIds: teamList.map((t) => t.id) } })}>
+              All teams
+            </button>
+          )}
+        </div>
+        <div className="actions">
+          <button
+            className="btn btn-primary"
+            onClick={() => {
+              const { running: _running, ...rules } = s;
+              void act(() => api.put("/api/admin/settings", rules), "Event settings saved.");
+            }}
+          >
+            Save event settings
+          </button>
+        </div>
 
         <h4>Starting regions</h4>
         <p className="muted small">
@@ -277,4 +351,15 @@ function DiscordPanel({ d, act }: { d: DiscordStatus; act: (fn: () => Promise<un
       {registered && <p className="hint">Registered: {registered.map((c) => `/${c}`).join(", ")}. They appear in Discord within a few seconds.</p>}
     </div>
   );
+}
+
+// <input type="datetime-local"> works in local time without a zone.
+function toLocalInput(iso: string | null) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function fromLocalInput(v: string) {
+  return v ? new Date(v).toISOString() : null;
 }

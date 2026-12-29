@@ -271,3 +271,8 @@ code { background: #222733; padding: 1px 5px; border-radius: 4px; }
 .map-settings-pop input[type="range"] { width: 100%; }
 .map-settings-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .inline-label { display: inline-flex; align-items: center; gap: 8px; }
+.score-when { font-size: 12px; color: #f0c36d; padding: 0 4px 2px; }
+.dt-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
+.dt-row label { display: grid; gap: 4px; font-size: 13px; }
+.check-grid { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.check-grid label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }

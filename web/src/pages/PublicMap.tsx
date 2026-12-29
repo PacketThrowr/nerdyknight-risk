@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, fetchBoard, type Board, type PublicTask, type Team, type Territory } from "../api";
 import { BoardMap, DEFAULT_FILL_OPACITY } from "../components/BoardMap";
 import { useLive } from "../live";
+import { eventLabel, pointsText, rankTeams } from "../score";
 import { GodIcon, godName } from "../gods";
 import { attackersOf, attackTasks, groupTasks, healTasks, landless, ownedBy, targetsOf } from "../rules";
 
@@ -27,6 +28,12 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
   useLive({
     onBoard: refresh,
   });
+  // Keep the countdown fresh.
+  const [, setNow] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setNow((n) => n + 1), 30_000);
+    return () => clearInterval(t);
+  }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && setSel(null);
     window.addEventListener("keydown", onKey);
@@ -46,7 +53,8 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
 
   if (!board) return <div className="page-msg">{error ?? "Loading…"}</div>;
   const ready = board.map?.status === "ready";
-  const ranked = [...board.teams].sort((a, b) => b.points - a.points || b.held - a.held);
+  const ranked = rankTeams(board);
+  const when = eventLabel(board);
   const selTerritory = sel?.kind === "territory" ? board.territories.find((t) => t.id === sel.id) : undefined;
   const selTeam = sel?.kind === "team" ? board.teams.find((t) => t.id === sel.id) : undefined;
   const pickTerritory = (id: string | null) =>
@@ -79,6 +87,7 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
               <span>Scores</span>
               <span className={`badge ${board.game.running ? "badge-live" : ""}`}>{board.game.running ? "Live" : "Paused"}</span>
             </div>
+            {when && <div className="score-when">⏳ {when}</div>}
             {ranked.map((t, i) => (
               <button
                 key={t.id}
@@ -94,7 +103,7 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
                   {t.held}⚑
                 </span>
                 <strong className="score-points" title="Points">
-                  {t.points}
+                  {pointsText(board, t)}
                 </strong>
               </button>
             ))}
@@ -289,7 +298,7 @@ function TeamPanel(props: { board: Board; team: Team; tasks: PublicTask[]; onClo
             <GodIcon god={team.god} size={28} /> {team.name}
           </span>
         }
-        sub={`${godName(team.god)} · ${team.points} points · ${team.held} territories · ${team.members} players`}
+        sub={`${godName(team.god)} · ${pointsText(board, team)} points · ${team.held} territories · ${team.members} players`}
         color={team.color}
         onClose={props.onClose}
       />

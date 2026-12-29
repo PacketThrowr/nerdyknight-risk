@@ -20,6 +20,7 @@ import { LiveBus } from "./game/bus.js";
 import { DiscordBot } from "./discord/rest.js";
 import { discordRoutes } from "./discord/interactions.js";
 import { DiscordLayout } from "./discord/layout.js";
+import { startEventClock } from "./discord/eventClock.js";
 import { startNotifier } from "./discord/notifier.js";
 import { adminDiscordRoutes } from "./routes/admin-discord.js";
 
@@ -65,7 +66,12 @@ export async function buildApp({ config, db, sql, fetchImpl, logger = true, jobs
   await app.register(discordRoutes, { config, db, bus, bot, rng });
   await app.register(adminDiscordRoutes, { config, db, bot, layout });
   const stopNotifier = startNotifier({ db, bus, bot, config, log: app.log });
-  app.addHook("onClose", async () => stopNotifier());
+  const clock = startEventClock({ db, bus, bot, config, log: app.log });
+  app.decorate("eventTick", clock.tick);
+  app.addHook("onClose", async () => {
+    stopNotifier();
+    clock.stop();
+  });
 
   // Map tiles. A map's id changes with every upload, so they never go stale.
   await app.register(fastifyStatic, {
@@ -91,4 +97,11 @@ export async function buildApp({ config, db, sql, fetchImpl, logger = true, jobs
     );
   }
   return app;
+}
+
+declare module "fastify" {
+  interface FastifyInstance {
+    // The event clock's check, normally every minute (tests call it with a time).
+    eventTick: (now?: Date) => Promise<string[]>;
+  }
 }

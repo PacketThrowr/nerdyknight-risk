@@ -59,7 +59,7 @@ async function territory(c: Ctx, name: string, poly = square(10, 10), extra: Rec
 test("the board is public and empty before any map", async () => {
   ctx = await setupWithUsers();
   const board = (await ctx.app.inject("/api/board")).json();
-  expect(board).toEqual({ discordGuildId: "111111111111111111", map: null, regions: [], territories: [], links: [], teams: [], game: { running: false } });
+  expect(board).toEqual({ discordGuildId: "111111111111111111", map: null, regions: [], territories: [], links: [], teams: [], game: { running: false, startAt: null, endAt: null, pointsHidden: false } });
 });
 
 test("admin endpoints refuse non-admins (403) and visitors (401)", async () => {

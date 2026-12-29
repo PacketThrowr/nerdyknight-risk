@@ -7,6 +7,8 @@ import { settings } from "../db/schema.js";
 export const snowflake = z.string().regex(/^\d{17,20}$/, "a Discord id");
 
 // Game settings the admins edit in the GUI. Stored as one JSON row.
+const isoTime = z.string().datetime({ offset: true });
+
 export const gameSettingsSchema = z.object({
   // Paused: no submissions, no regeneration, no holding points.
   running: z.boolean(),
@@ -28,6 +30,23 @@ export const gameSettingsSchema = z.object({
     // (rounded up), its base HP, or its max HP.
     hpAfterCapture: z.enum(["half", "base", "max"]),
   }),
+  // Hide team points from players (the scoreboard, Teams page and /standings show ???).
+  display: z.object({ hidePoints: z.boolean() }).default({ hidePoints: false }),
+  // The event's dates (ISO times). The game starts itself at startAt and stops at endAt.
+  event: z
+    .object({ startAt: isoTime.nullable(), endAt: isoTime.nullable() })
+    .refine((e) => !e.startAt || !e.endAt || new Date(e.endAt) > new Date(e.startAt), { message: "the end must be after the start" })
+    .default({ startAt: null, endAt: null }),
+  // Time notices posted to the chosen teams' chats.
+  notify: z
+    .object({
+      teamIds: z.array(z.string().uuid()).max(100),
+      start: z.boolean(),
+      h48: z.boolean(),
+      h24: z.boolean(),
+      end: z.boolean(),
+    })
+    .default({ teamIds: [], start: true, h48: true, h24: true, end: true }),
   // Dealing out the starting regions (Settings → Randomize): each team gets
   // at least this many regions that touch each other; the rest anywhere.
   setup: z
@@ -54,6 +73,9 @@ export const DEFAULT_SETTINGS: GameSettings = {
   points: { perCapture: 10, perDamage: 1, perTerritoryPerHour: 1 },
   capture: { hpAfterCapture: "half" },
   setup: { minConnected: 3 },
+  display: { hidePoints: false },
+  event: { startAt: null, endAt: null },
+  notify: { teamIds: [], start: true, h48: true, h24: true, end: true },
   discord: { announceChannelId: null, reviewChannelId: null, teamCategoryId: null, staffRoleId: null, regionCategoryId: null },
 };
 

@@ -317,7 +317,7 @@ export async function tick(db: Db, now: Date = new Date(), bus?: LiveBus) {
 
 // Starting or pausing the game. Resuming restarts the clock, so a pause
 // doesn't pile up regeneration and points for later.
-export async function setRunning(db: Db, running: boolean, actorUserId: string, bus?: LiveBus): Promise<GameSettings> {
+export async function setRunning(db: Db, running: boolean, actorUserId: string | null, bus?: LiveBus): Promise<GameSettings> {
   const settings = await getSettings(db);
   if (settings.running === running) return settings;
   const next = { ...settings, running };

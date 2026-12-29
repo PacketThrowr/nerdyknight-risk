@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchBoard, type Board, type Territory } from "../api";
 import { useLive } from "../live";
+import { pointsText, rankTeams } from "../score";
 import { GodIcon, godName } from "../gods";
 
 // Public: each team's land by region, with HP, and what it can attack next.
@@ -16,7 +17,7 @@ export function TeamsView() {
   const regionName = (id: string | null) => board.regions.find((r) => r.id === id)?.name ?? "No continent";
   const neighbours = (id: string) =>
     board.links.filter(([a, b]) => a === id || b === id).map(([a, b]) => (a === id ? b : a));
-  const ranked = [...board.teams].sort((a, b) => b.points - a.points || b.held - a.held);
+  const ranked = rankTeams(board);
 
   return (
     <div className="page">
@@ -41,7 +42,7 @@ export function TeamsView() {
                   <GodIcon god={team.god} size={28} /> {team.name}
                 </h3>
                 <span>
-                  <strong>{team.points}</strong> <span className="muted">pts</span>
+                  <strong>{pointsText(board, team)}</strong> <span className="muted">pts</span>
                 </span>
               </div>
               <p className="muted">

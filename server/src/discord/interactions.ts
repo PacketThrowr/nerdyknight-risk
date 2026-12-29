@@ -394,11 +394,13 @@ export async function discordRoutes(
     const s = await standings(db);
     const rows = await db.select().from(teams);
     const settings = await getSettings(db);
+    // With points hidden, nothing that gives them away: ??? and order by regions held.
+    const hide = settings.display.hidePoints;
     const ranked = rows
       .map((t) => ({ ...t, ...(s.get(t.id) ?? { points: 0, held: 0 }) }))
-      .sort((a, b) => b.points - a.points || b.held - a.held);
+      .sort((a, b) => (hide ? b.held - a.held || a.name.localeCompare(b.name) : b.points - a.points || b.held - a.held));
     if (!ranked.length) return ephemeral("No teams yet.");
-    const lines = ranked.map((t, n) => `${n + 1}. **${t.name}** — ${t.points} pts · ${t.held} regions`);
+    const lines = ranked.map((t, n) => `${hide ? "•" : `${n + 1}.`} **${t.name}** — ${hide ? "???" : t.points} pts · ${t.held} regions`);
     return { type: MESSAGE, data: { content: `🏆 Standings${settings.running ? "" : " (paused)"}:\n${lines.join("\n")}\n${config.PUBLIC_URL}`, allowed_mentions: { parse: [] } } };
   }
 }

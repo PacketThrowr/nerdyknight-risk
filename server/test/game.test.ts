@@ -516,6 +516,68 @@ test("starting regions are dealt out at random: every region, even counts, each 
   expect((await deal()).json().error).toMatch(/Pause the game first/);
 });
 
+test("hidden points: players see ??? (null) and no ranking by points; admins still see them", async () => {
+  ctx = await setupWithUsers();
+  const w = await world(ctx);
+  await start(ctx);
+  const { sub } = await redClaims(ctx, w, w.whip.id);
+  await approveOnSite(ctx, sub.id); // Red: 5 points
+  const current = (await w.inj("GET", "/api/admin/settings")).json();
+  expect(current.display).toEqual({ hidePoints: false });
+  await w.inj("PUT", "/api/admin/settings", { ...current, running: undefined, display: { hidePoints: true } });
+
+  const pub = (await ctx.app.inject("/api/board")).json();
+  expect(pub.game.pointsHidden).toBe(true);
+  expect(pub.teams.map((t: { points: number | null }) => t.points)).toEqual([null, null]);
+  const asPlayer = (await ctx.app.inject({ url: "/api/board", cookies: ctx.nonAdmin })).json();
+  expect(asPlayer.teams.every((t: { points: number | null }) => t.points === null)).toBe(true);
+  const asAdmin = (await ctx.app.inject({ url: "/api/board", cookies: ctx.admin })).json();
+  expect(asAdmin.teams.find((t: { id: string }) => t.id === w.red.id).points).toBe(5);
+  const standings = (await cmd(ctx, "standings", OTHER_CH, [])).data.content;
+  expect(standings).toMatch(/• \*\*Blue\*\* — \?\?\? pts · 1 regions\n• \*\*Red\*\* — \?\?\? pts · 1 regions/);
+  expect(standings).not.toMatch(/\d+ pts/);
+});
+
+test("the event clock: starts and stops the game at its times, and sends each notice once to the chosen team chats", async () => {
+  ctx = await setupWithUsers();
+  const w = await world(ctx);
+  const current = (await w.inj("GET", "/api/admin/settings")).json();
+  const put = (body: object) => w.inj("PUT", "/api/admin/settings", { ...current, running: undefined, ...body });
+  const T = new Date("2027-06-01T18:00:00Z");
+  const H = 3_600_000;
+  const at = (ms: number) => new Date(T.getTime() + ms);
+  // Validated: real times, end after start.
+  expect((await put({ event: { startAt: "tomorrow", endAt: null } })).statusCode).toBe(400);
+  expect((await put({ event: { startAt: at(H).toISOString(), endAt: T.toISOString() } })).json().error).toMatch(/end must be after the start/);
+  const endAt = at(72 * H);
+  expect((await put({ event: { startAt: T.toISOString(), endAt: endAt.toISOString() }, notify: { teamIds: [w.red.id], start: true, h48: true, h24: false, end: true } })).statusCode).toBe(200);
+  expect((await board(ctx)).game).toMatchObject({ running: false, startAt: T.toISOString(), endAt: endAt.toISOString() });
+  const toRed = () => ctx!.discord.messages.filter((m) => m.channelId === RED_CH).map((m) => String(m.body.content));
+
+  expect(await ctx.app.eventTick(at(-60_000))).toEqual([]);
+  expect(await ctx.app.eventTick(at(60_000))).toEqual(["started", "start:Red"]);
+  expect((await board(ctx)).game.running).toBe(true);
+  expect(toRed()[0]).toMatch(new RegExp(`^⚔️ \\*\\*The event has started!\\*\\*.*It ends <t:${endAt.getTime() / 1000}:F>`));
+  expect(await ctx.app.eventTick(at(120_000))).toEqual([]); // once only
+  expect(await ctx.app.eventTick(at(24 * H + 60_000))).toEqual(["h48:Red"]);
+  expect(toRed()[1]).toMatch(/^⏳ \*\*48 hours left!\*\*/);
+  expect(await ctx.app.eventTick(at(48 * H + 60_000))).toEqual([]); // 24h notice switched off
+  expect(await ctx.app.eventTick(at(72 * H + 60_000))).toEqual(["stopped", "end:Red"]);
+  expect((await board(ctx)).game.running).toBe(false);
+  expect(toRed()[2]).toMatch(/^🏁 \*\*The event is over!\*\* Claims are closed\. Final standings:\n🥇 \*\*/);
+  // Blue wasn't chosen.
+  expect(ctx.discord.messages.filter((m) => m.channelId === BLUE_CH)).toEqual([]);
+
+  // Times set in the past aren't acted on (beyond 3 hours), except stopping at the end.
+  await put({ event: { startAt: at(80 * H).toISOString(), endAt: at(90 * H).toISOString() }, notify: { teamIds: [w.red.id], start: true, h48: true, h24: true, end: true } });
+  await start(ctx);
+  expect(await ctx.app.eventTick(at(100 * H))).toEqual(["stopped"]);
+  // With points hidden, the end notice doesn't give them away.
+  await put({ event: { startAt: null, endAt: at(101 * H).toISOString() }, display: { hidePoints: true }, notify: { teamIds: [w.red.id], start: true, h48: false, h24: false, end: true } });
+  expect(await ctx.app.eventTick(at(101 * H + 60_000))).toEqual(["end:Red"]);
+  expect(toRed().at(-1)).toBe("🏁 **The event is over!** Claims are closed. Staff will reveal the final scores.");
+});
+
 test("settings: validated (including Discord ids), and they change the rules", async () => {
   ctx = await setupWithUsers();
   const w = await world(ctx);

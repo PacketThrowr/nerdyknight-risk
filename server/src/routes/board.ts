@@ -10,7 +10,9 @@ export async function activeMap(db: Db) {
 }
 
 // Everything the public map shows, in one response.
-export async function loadBoard(db: Db) {
+// The board as everyone sees it. With points hidden, players get null for
+// every team's points (the site shows ???); admins still get them.
+export async function loadBoard(db: Db, opts: { isAdmin?: boolean } = {}) {
   const map = await activeMap(db);
   const teamRows = await db
     .select({ id: teams.id, name: teams.name, color: teams.color, god: teams.god, members: count(teamMembers.userId) })
@@ -20,8 +22,9 @@ export async function loadBoard(db: Db) {
     .orderBy(asc(teams.name));
   const score = await standings(db);
   const settings = await getSettings(db);
-  const teamsOut = teamRows.map((t) => ({ ...t, points: score.get(t.id)?.points ?? 0, held: score.get(t.id)?.held ?? 0 }));
-  const game = { running: settings.running };
+  const hide = settings.display.hidePoints && !opts.isAdmin;
+  const teamsOut = teamRows.map((t) => ({ ...t, points: hide ? null : (score.get(t.id)?.points ?? 0), held: score.get(t.id)?.held ?? 0 }));
+  const game = { running: settings.running, startAt: settings.event.startAt, endAt: settings.event.endAt, pointsHidden: settings.display.hidePoints };
   if (!map) return { map: null, regions: [], territories: [], links: [], teams: teamsOut, game };
 
   const regionRows = await db.select().from(regions).where(eq(regions.mapId, map.id)).orderBy(asc(regions.name));
@@ -62,5 +65,5 @@ export async function loadBoard(db: Db) {
 }
 
 export async function boardRoutes(app: FastifyInstance, { db, guildId }: { db: Db; guildId?: string }) {
-  app.get("/api/board", async () => ({ ...(await loadBoard(db)), discordGuildId: guildId ?? null }));
+  app.get("/api/board", async (req) => ({ ...(await loadBoard(db, { isAdmin: !!req.user?.isAdmin })), discordGuildId: guildId ?? null }));
 }
