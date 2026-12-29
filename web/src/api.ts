@@ -48,6 +48,7 @@ export interface Team {
   id: string;
   name: string;
   color: string;
+  god: string;
   members: number;
   points: number;
   held: number;
@@ -124,7 +125,9 @@ export interface AdminTeam {
   id: string;
   name: string;
   color: string;
+  god: string;
   discordChannelId: string | null;
+  channelError?: string | null;
 }
 
 export interface DiscordStatus {
@@ -161,7 +164,7 @@ export interface GameSettings {
   regen: { enabled: boolean; amount: number; everyMinutes: number };
   points: { perCapture: number; perDamage: number; perTerritoryPerHour: number };
   capture: { hpAfterCapture: "base" | "max" };
-  discord: { announceChannelId: string | null; reviewChannelId: string | null };
+  discord: { announceChannelId: string | null; reviewChannelId: string | null; teamCategoryId: string | null };
 }
 
 export class ApiError extends Error {

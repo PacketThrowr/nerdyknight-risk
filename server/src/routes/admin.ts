@@ -11,6 +11,9 @@ import { maps, regions, tasks, teamMembers, teams, territories, territoryLinks, 
 import { formatDice, parseDice } from "../game/dice.js";
 import { buildTiles, inspectImage, MapImageError } from "../maps/tiles.js";
 import { activeMap } from "./board.js";
+import { GOD_IDS, GODS } from "../game/gods.js";
+import type { DiscordBot } from "../discord/rest.js";
+import { channelErrorMessage, createTeamChannel, updateTeamChannel } from "../discord/teamChannels.js";
 import { requireAdmin } from "./guards.js";
 
 const uuid = z.string().uuid();
@@ -26,7 +29,13 @@ const territoryBody = z.object({
   baseHp: hp.optional(),
   maxHp: hp.optional(),
 });
-const teamBody = z.object({ name, color, discordChannelId: z.string().regex(/^\d{17,20}$/, "a Discord channel id").nullable().optional() });
+const teamBody = z.object({
+  name,
+  god: z.enum(GOD_IDS),
+  // Defaults to the god's colour.
+  color: color.optional(),
+  discordChannelId: z.string().regex(/^\d{17,20}$/, "a Discord channel id").nullable().optional(),
+});
 const taskBody = z.object({
   name: z.string().trim().min(1).max(120),
   category: z.string().trim().max(60).nullable().optional(),
@@ -63,7 +72,7 @@ export class MapJobs {
   }
 }
 
-export async function adminRoutes(app: FastifyInstance, { config, db, jobs }: { config: Config; db: Db; jobs: MapJobs }) {
+export async function adminRoutes(app: FastifyInstance, { config, db, jobs, bot }: { config: Config; db: Db; jobs: MapJobs; bot: DiscordBot }) {
   app.addHook("preHandler", requireAdmin);
 
   // ------------------------------------------------------------------ maps
@@ -272,26 +281,71 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs }: { 
 
   // Teams with their Discord channels (the public board leaves channels out).
   app.get("/api/admin/teams", async () =>
-    db.select({ id: teams.id, name: teams.name, color: teams.color, discordChannelId: teams.discordChannelId }).from(teams).orderBy(asc(teams.name)),
+    db.select({ id: teams.id, name: teams.name, color: teams.color, god: teams.god, discordChannelId: teams.discordChannelId }).from(teams).orderBy(asc(teams.name)),
   );
 
+  // Creating a team also creates its Discord channel (in the "NerdyKnights
+  // Risk" category) and links it, unless a channel is given. If Discord
+  // refuses, the team is still created and `channelError` says why.
   app.post("/api/admin/teams", async (req, reply) => {
     const body = parse(teamBody, req.body, reply);
     if (!body) return;
-    const [row] = await db.insert(teams).values(body).onConflictDoNothing().returning();
-    return row ? reply.code(201).send(row) : bad(reply, "A team with that name already exists.", 409);
+    const values = { name: body.name, god: body.god, color: body.color ?? GODS[body.god].color, discordChannelId: body.discordChannelId ?? null };
+    let row;
+    try {
+      [row] = await db.insert(teams).values(values).onConflictDoNothing({ target: teams.name }).returning();
+    } catch {
+      return bad(reply, "That channel is already another team's.", 409);
+    }
+    if (!row) return bad(reply, "A team with that name already exists.", 409);
+    let channelError: string | null = null;
+    if (!row.discordChannelId) {
+      try {
+        const id = await createTeamChannel(db, bot, config, row);
+        [row] = await db.update(teams).set({ discordChannelId: id }).where(eq(teams.id, row.id)).returning();
+      } catch (err) {
+        channelError = channelErrorMessage(err);
+      }
+    }
+    return reply.code(201).send({ ...row, channelError });
   });
 
   app.patch<{ Params: { id: string } }>("/api/admin/teams/:id", async (req, reply) => {
     const body = parse(teamBody.partial(), req.body, reply);
     if (!body) return;
     if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
+    const [before] = await db.select().from(teams).where(eq(teams.id, req.params.id));
+    if (!before) return bad(reply, "not_found", 404);
+    let row;
     try {
-      const [row] = await db.update(teams).set(body).where(eq(teams.id, req.params.id)).returning();
-      return row ?? bad(reply, "not_found", 404);
+      [row] = await db.update(teams).set(body).where(eq(teams.id, req.params.id)).returning();
     } catch (err) {
       const constraint = (err as { cause?: { constraint_name?: string }; constraint_name?: string }).cause?.constraint_name ?? (err as { constraint_name?: string }).constraint_name ?? "";
       return bad(reply, constraint.includes("channel") ? "That channel is already another team's." : "A team with that name already exists.", 409);
+    }
+    // Keep the channel's name and topic in step with the team.
+    let channelError: string | null = null;
+    if (row!.discordChannelId && (row!.name !== before.name || row!.god !== before.god) && row!.discordChannelId === before.discordChannelId) {
+      try {
+        await updateTeamChannel(bot, config, row!.discordChannelId, row!);
+      } catch (err) {
+        channelError = channelErrorMessage(err);
+      }
+    }
+    return { ...row, channelError };
+  });
+
+  // (Re)create a team's channel, e.g. after it was deleted in Discord.
+  app.post<{ Params: { id: string } }>("/api/admin/teams/:id/channel", async (req, reply) => {
+    if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
+    const [team] = await db.select().from(teams).where(eq(teams.id, req.params.id));
+    if (!team) return bad(reply, "not_found", 404);
+    try {
+      const id = await createTeamChannel(db, bot, config, team);
+      const [row] = await db.update(teams).set({ discordChannelId: id }).where(eq(teams.id, team.id)).returning();
+      return row;
+    } catch (err) {
+      return bad(reply, channelErrorMessage(err), 502);
     }
   });
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { fetchBoard, type Board, type Territory } from "../api";
 import { useLive } from "../live";
+import { GodIcon, godName } from "../gods";
 
 // Public: each team's land by region, with HP, and what it can attack next.
 export function TeamsView() {
@@ -37,14 +38,14 @@ export function TeamsView() {
             <section key={team.id} className="panel team-card" style={{ borderTopColor: team.color }}>
               <div className="panel-head">
                 <h3>
-                  <span className="swatch" style={{ background: team.color }} /> {team.name}
+                  <GodIcon god={team.god} size={28} /> {team.name}
                 </h3>
                 <span>
                   <strong>{team.points}</strong> <span className="muted">pts</span>
                 </span>
               </div>
               <p className="muted">
-                {team.held} territories · {team.members} players
+                {godName(team.god)} · {team.held} territories · {team.members} players
               </p>
               <h4>Holds</h4>
               {held.length === 0 ? (

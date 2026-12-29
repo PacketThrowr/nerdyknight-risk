@@ -79,6 +79,18 @@ export class DiscordBot {
       .map((c) => ({ id: c.id, name: c.name, category: c.parent_id ? (categories.get(c.parent_id)?.name ?? null) : null }));
   }
 
+  createChannel(guildId: string, body: { name: string; type: 0 | 4; parent_id?: string | null; topic?: string }) {
+    return this.call<{ id: string; name: string; parent_id: string | null }>("POST", `/guilds/${guildId}/channels`, body);
+  }
+
+  editChannel(channelId: string, body: { name?: string; topic?: string }) {
+    return this.call<{ id: string; name: string }>("PATCH", `/channels/${channelId}`, body);
+  }
+
+  channel(channelId: string) {
+    return this.call<{ id: string; name: string; type: number; parent_id: string | null }>("GET", `/channels/${channelId}`);
+  }
+
   postMessage(channelId: string, payload: MessagePayload) {
     return this.call<{ id: string }>("POST", `/channels/${channelId}/messages`, payload);
   }
@@ -101,10 +113,11 @@ export class DiscordBot {
   }
 }
 
-// Invite link for the bot: View Channels, Send Messages, Embed Links,
-// Attach Files, Read Message History; plus slash commands.
+// Invite link for the bot: Manage Channels (to create team channels), View
+// Channels, Send Messages, Embed Links, Attach Files, Read Message History;
+// plus slash commands.
 export function inviteUrl(applicationId: string, guildId?: string) {
-  const perms = (1n << 10n) | (1n << 11n) | (1n << 14n) | (1n << 15n) | (1n << 16n);
+  const perms = (1n << 4n) | (1n << 10n) | (1n << 11n) | (1n << 14n) | (1n << 15n) | (1n << 16n);
   const q = new URLSearchParams({ client_id: applicationId, scope: "bot applications.commands", permissions: perms.toString() });
   if (guildId) q.set("guild_id", guildId);
   return `https://discord.com/oauth2/authorize?${q}`;

@@ -32,6 +32,8 @@ export const gameSettingsSchema = z.object({
     announceChannelId: snowflake.nullable(),
     // New submissions are posted here for the admins (optional).
     reviewChannelId: snowflake.nullable(),
+    // Team channels are created in this category (the bot makes one if unset).
+    teamCategoryId: snowflake.nullable().default(null),
   }),
 });
 export type GameSettings = z.infer<typeof gameSettingsSchema>;
@@ -41,7 +43,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   regen: { enabled: true, amount: 1, everyMinutes: 60 },
   points: { perCapture: 10, perDamage: 1, perTerritoryPerHour: 1 },
   capture: { hpAfterCapture: "base" },
-  discord: { announceChannelId: null, reviewChannelId: null },
+  discord: { announceChannelId: null, reviewChannelId: null, teamCategoryId: null },
 };
 
 // Internal clock for the periodic work, never edited by hand: the last time

@@ -74,14 +74,18 @@ log("selected:", await page.locator(".builder-side .panel h3").first().innerText
 log("selected panel neighbours:", await page.locator(".chips li").allInnerTexts());
 await page.screenshot({ path: `${OUT}/builder.png` });
 
-// 3. Teams: add one, put the player on it.
+// 3. Teams: create one with a god (no bot here, so the channel can't be made:
+// the team is still created and the page says why), put the player on it.
 await page.goto(BASE + "/#/manage-teams");
-await page.fill('input[placeholder="New team"]', "Red Knights");
-await page.click('form.inline-form button:has-text("Add")');
-await page.waitForSelector("text=Red Knights");
+await page.fill('input[placeholder^="e.g."]', "Red Knights");
+await page.click('button.god-choice:has-text("Zamorak")');
+log("colour from god:", await page.locator('.color-field input[type="color"]').inputValue());
+await page.click('button:has-text("Create team and channel")');
+await page.waitForSelector('.table input[aria-label="Red Knights name"]');
+log("channel notice:", (await page.locator(".notice").first().innerText()).slice(0, 90));
 await page.selectOption('select[aria-label="Knight Player\'s team"]', { label: "Red Knights" });
 await page.waitForTimeout(500);
-log("team members:", (await api("/api/board")).teams.map((t) => `${t.name}:${t.members}`));
+log("team members:", (await (await fetch(BASE + "/api/board")).json()).teams.map((t) => `${t.name}:${t.god}:${t.members}`));
 await page.screenshot({ path: `${OUT}/teams.png` });
 
 // 4. Tasks: a good one and a bad one.

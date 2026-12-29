@@ -3,6 +3,7 @@ import L from "leaflet";
 import "@geoman-io/leaflet-geoman-free";
 import "@geoman-io/leaflet-geoman-free/dist/leaflet-geoman.css";
 import type { Board, Point, Territory } from "../api";
+import { godImage } from "../gods";
 
 // The game map is a flat image: CRS.Simple, and every stored coordinate is a
 // pixel of the original image. At maxZoom one image pixel is one screen pixel.
@@ -55,6 +56,7 @@ export function BoardMap(props: BoardMapProps) {
   const tilesRef = useRef<{ id: string; layer: L.TileLayer } | null>(null);
   const shapes = useRef(L.layerGroup());
   const lines = useRef(L.layerGroup());
+  const labels = useRef(L.layerGroup());
   const layerById = useRef(new Map<string, L.Polygon>());
   const fitRef = useRef<L.LatLngBounds | null>(null);
   const touchedRef = useRef(false);
@@ -75,6 +77,7 @@ export function BoardMap(props: BoardMapProps) {
     map.setView([0, 0], 0);
     shapes.current.addTo(map);
     lines.current.addTo(map);
+    labels.current.addTo(map);
     map.on("click", () => {
       const p = live.current;
       if (!p.drawing && !p.linkMode) p.onSelect?.(null);
@@ -133,6 +136,7 @@ export function BoardMap(props: BoardMapProps) {
     const map = mapRef.current!;
     shapes.current.clearLayers();
     lines.current.clearLayers();
+    labels.current.clearLayers();
     layerById.current.clear();
     if (!board.map) return;
 
@@ -164,7 +168,26 @@ export function BoardMap(props: BoardMapProps) {
       });
       poly.addTo(shapes.current);
       layerById.current.set(t.id, poly);
-      centres.set(t.id, toLatLng(map, centroid(t.polygon)));
+      const centre = toLatLng(map, centroid(t.polygon));
+      centres.set(t.id, centre);
+      // Label: the owner's god symbol and the HP (clicks pass through to the territory).
+      const owner = t.ownerTeamId ? board.teams.find((x) => x.id === t.ownerTeamId) : undefined;
+      const img = owner ? godImage(owner.god) : null;
+      const pct = Math.round((t.currentHp / Math.max(1, t.maxHp)) * 100);
+      L.marker(centre, {
+        interactive: false,
+        keyboard: false,
+        icon: L.divIcon({
+          className: "terr-label",
+          iconSize: [0, 0],
+          html:
+            `<div class="terr-label-box" style="--team:${owner?.color ?? "#8a8f9c"}">` +
+            (img ? `<img src="${img}" alt="">` : "") +
+            `<span class="terr-hp">${t.currentHp}/${t.maxHp}</span>` +
+            `<span class="terr-hp-bar"><span style="width:${pct}%"></span></span>` +
+            `</div>`,
+        }),
+      }).addTo(labels.current);
     }
     for (const [a, b] of board.links) {
       const ca = centres.get(a), cb = centres.get(b);

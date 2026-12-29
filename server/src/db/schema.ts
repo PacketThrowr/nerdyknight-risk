@@ -78,6 +78,8 @@ export const teams = pgTable("teams", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull().unique(),
   color: text("color").notNull(),
+  // Guthix, Saradomin, Zamorak, Armadyl, Bandos, Zaros or Seren (src/game/gods.ts).
+  god: text("god", { enum: ["guthix", "saradomin", "zamorak", "armadyl", "bandos", "zaros", "seren"] }).notNull().default("guthix"),
   // The team's Discord channel: where its players use /submit and where the
   // bot posts its rolls and results. Whoever posts there is on the team.
   discordChannelId: text("discord_channel_id").unique(),

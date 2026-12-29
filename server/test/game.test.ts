@@ -43,10 +43,9 @@ async function world(c: Ctx) {
     T[name] = (await inj("POST", "/api/admin/territories", { name, polygon: sq(x), baseHp: 10, maxHp: 15 })).json();
   await inj("POST", "/api/admin/links", { aId: T.A!.id, bId: T.B!.id });
   await inj("POST", "/api/admin/links", { aId: T.B!.id, bId: T.C!.id });
-  const red = (await inj("POST", "/api/admin/teams", { name: "Red", color: "#c0392b" })).json();
-  const blue = (await inj("POST", "/api/admin/teams", { name: "Blue", color: "#2e86de" })).json();
-  expect((await inj("PATCH", `/api/admin/teams/${red.id}`, { discordChannelId: RED_CH })).statusCode).toBe(200);
-  expect((await inj("PATCH", `/api/admin/teams/${blue.id}`, { discordChannelId: BLUE_CH })).statusCode).toBe(200);
+  const red = (await inj("POST", "/api/admin/teams", { name: "Red", god: "zamorak", color: "#c0392b", discordChannelId: RED_CH })).json();
+  const blue = (await inj("POST", "/api/admin/teams", { name: "Blue", god: "saradomin", color: "#2e86de", discordChannelId: BLUE_CH })).json();
+  expect([red.discordChannelId, blue.discordChannelId]).toEqual([RED_CH, BLUE_CH]);
   expect((await inj("PATCH", `/api/admin/territories/${T.A!.id}/state`, { ownerTeamId: red.id })).statusCode).toBe(200);
   expect((await inj("PATCH", `/api/admin/territories/${T.D!.id}/state`, { ownerTeamId: blue.id })).statusCode).toBe(200);
   const five = (await inj("POST", "/api/admin/tasks", { name: "Whip", damage: "5", category: "Slayer" })).json();
@@ -408,4 +407,60 @@ test("two approvals at once against the same territory apply one after the other
   const results = [ra.json(), rb.json()].sort((x, y) => y.hpBefore - x.hpBefore);
   expect(results.map((r) => r.hpBefore)).toEqual([10, 5]);
   expect(results[1].captured).toBe(true);
+});
+
+// ------------------------------------------------------- teams and gods
+
+test("creating a team picks its god, takes the god's colour, and creates its Discord channel", async () => {
+  ctx = await setupWithUsers();
+  const inj = (method: string, url: string, payload?: unknown) => ctx!.app.inject({ method: method as "POST", url, payload: payload as object, cookies: ctx!.admin });
+  const res = await inj("POST", "/api/admin/teams", { name: "Zammy's Finest!", god: "zamorak" });
+  expect(res.statusCode).toBe(201);
+  const team = res.json();
+  expect(team).toMatchObject({ name: "Zammy's Finest!", god: "zamorak", color: "#c62828", channelError: null });
+  const channel = ctx.discord.channels.find((c) => c.id === team.discordChannelId)!;
+  const category = ctx.discord.channels.find((c) => c.id === channel.parent_id)!;
+  expect(channel).toMatchObject({ name: "zammy-s-finest", type: 0 });
+  expect(channel.topic).toMatch(/Zammy's Finest!, aligned with Zamorak\. Use \/submit here/);
+  expect(category).toMatchObject({ name: "NerdyKnights Risk", type: 4 });
+
+  // The next team goes in the same category; the board shows the god.
+  const second = (await inj("POST", "/api/admin/teams", { name: "Sara Squad", god: "saradomin", color: "#123456" })).json();
+  expect(ctx.discord.channels.find((c) => c.id === second.discordChannelId)!.parent_id).toBe(category.id);
+  expect(second.color).toBe("#123456");
+  expect(ctx.discord.channels.filter((c) => c.type === 4 && c.name === "NerdyKnights Risk")).toHaveLength(1);
+  expect((await board(ctx)).teams.map((t: { god: string }) => t.god).sort()).toEqual(["saradomin", "zamorak"]);
+
+  // Renaming the team renames the channel.
+  const renamed = (await inj("PATCH", `/api/admin/teams/${team.id}`, { name: "Red Horde" })).json();
+  expect(renamed.channelError).toBeNull();
+  expect(channel.name).toBe("red-horde");
+
+  expect((await inj("POST", "/api/admin/teams", { name: "No God" })).statusCode).toBe(400);
+  expect((await inj("POST", "/api/admin/teams", { name: "Bad", god: "jagex" })).statusCode).toBe(400);
+});
+
+test("if Discord refuses, the team is still created and the reason is given; the channel can be made later", async () => {
+  ctx = await setupWithUsers();
+  ctx.discord.canManageChannels = false;
+  const res = await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "Bandos Boys", god: "bandos" } });
+  expect(res.statusCode).toBe(201);
+  expect(res.json()).toMatchObject({ discordChannelId: null, channelError: expect.stringMatching(/Manage Channels/) });
+
+  ctx.discord.canManageChannels = true;
+  const made = await ctx.app.inject({ method: "POST", url: `/api/admin/teams/${res.json().id}/channel`, cookies: ctx.admin });
+  expect(made.statusCode).toBe(200);
+  expect(ctx.discord.channels.find((c) => c.id === made.json().discordChannelId)!.name).toBe("bandos-boys");
+  expect((await ctx.app.inject({ method: "POST", url: `/api/admin/teams/${res.json().id}/channel`, cookies: ctx.nonAdmin })).statusCode).toBe(403);
+});
+
+test("a deleted team category is replaced", async () => {
+  ctx = await setupWithUsers();
+  await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "One", god: "guthix" } });
+  const firstCat = ctx.discord.channels.find((c) => c.type === 4 && c.name === "NerdyKnights Risk")!;
+  ctx.discord.channels = ctx.discord.channels.filter((c) => c.id !== firstCat.id); // deleted in Discord
+  const two = (await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "Two", god: "seren" } })).json();
+  const parent = ctx.discord.channels.find((c) => c.id === two.discordChannelId)!.parent_id;
+  expect(parent).not.toBe(firstCat.id);
+  expect(ctx.discord.channels.find((c) => c.id === parent)!.name).toBe("NerdyKnights Risk");
 });

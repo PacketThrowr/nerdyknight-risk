@@ -52,7 +52,9 @@ export interface FakeDiscord {
   messages: { channelId: string; body: Record<string, unknown> }[];
   replies: { token: string; body: Record<string, unknown> }[];
   commands: unknown[] | null;
-  channels: { id: string; name: string; type: number; parent_id: string | null; position: number }[];
+  channels: { id: string; name: string; type: number; parent_id: string | null; position: number; topic?: string }[];
+  canManageChannels?: boolean;
+  nextChannelId?: number;
   attachments: Map<string, Buffer>;
   botVisible?: boolean;
 }
@@ -97,7 +99,25 @@ export function fakeDiscord(state: FakeDiscord | { user: FakeDiscordUser; tokenO
       return s.user.member ? json(200, { roles: s.user.member.roles, nick: s.user.member.nick ?? null }) : json(404, {});
     // The bot.
     if (url.endsWith(`/guilds/${GUILD}`)) return s.botVisible === false ? json(403, { message: "Missing Access" }) : json(200, { id: GUILD, name: "NerdyKnights" });
-    if (url.endsWith(`/guilds/${GUILD}/channels`)) return json(200, s.channels);
+    if (url.endsWith(`/guilds/${GUILD}/channels`) && method === "GET") return json(200, s.channels);
+    // Channels the bot creates (team channels and their category).
+    if (url.endsWith(`/guilds/${GUILD}/channels`) && method === "POST") {
+      if (s.canManageChannels === false) return json(403, { message: "Missing Permissions" });
+      s.nextChannelId = (s.nextChannelId ?? 0) + 1;
+      const id = String(600000000000000000n + BigInt(s.nextChannelId));
+      s.channels.push({ id, name: body.name, type: body.type, parent_id: body.parent_id ?? null, position: s.channels.length, topic: body.topic });
+      return json(201, { id, name: body.name, parent_id: body.parent_id ?? null });
+    }
+    const chan = /\/channels\/(\d+)$/.exec(url);
+    if (chan) {
+      const c = s.channels.find((x) => x.id === chan[1]);
+      if (!c) return json(404, { message: "Unknown Channel" });
+      if (method === "PATCH") {
+        if (s.canManageChannels === false) return json(403, { message: "Missing Permissions" });
+        Object.assign(c, body);
+      }
+      return json(200, c);
+    }
     const msg = /\/channels\/(\d+)\/messages$/.exec(url);
     if (msg && method === "POST") {
       s.messages.push({ channelId: msg[1]!, body });

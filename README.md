@@ -55,7 +55,7 @@ Nothing needs installing locally except Docker:
 1. **Developer Portal → General Information:** copy the **Public Key** into `DISCORD_PUBLIC_KEY` in the host's `.env`; the bot token goes in `DISCORD_BOT_TOKEN`. Restart the app.
 2. **Site → Settings → Discord bot:** use **Invite the bot** to add it to the server, then **Register slash commands**.
 3. **Developer Portal → General Information → Interactions Endpoint URL:** paste the URL shown in Settings (`https://<site>/api/discord/interactions`) and save; Discord checks it right away.
-4. **Manage teams:** pick each team's channel. In Discord, give each team's role access to its own channel, and the bot View Channel / Send Messages / Embed Links there.
+4. **Manage teams:** create each team with a name and its god (Guthix, Saradomin, Zamorak, Armadyl, Bandos, Zaros or Seren; the colour starts as the god's). The bot creates the team's channel in a "NerdyKnights Risk" category and links it; renaming the team renames the channel. The bot needs **Manage Channels** for this (the invite link asks for it). Control who sees which channel with the category's and channels' permissions in Discord.
 5. **Settings → Discord channels:** optionally an announcements channel (captures, start/pause) and a review channel (new submissions, for admins).
 
 ### Running the game (admins)
@@ -103,6 +103,10 @@ All configuration comes from the environment (the host's `.env`), never git.
 | `SESSION_TTL_DAYS` | no | Login lifetime, default 30 |
 | `DATA_DIR` | no | Uploaded maps and tiles, default `/data` (`/appdata/nerdyknight-risk/data` on the host) |
 | `PORT` | no | Default 8080 |
+
+## Art
+
+God symbols (`web/public/gods/`) are from the OSRS Wiki's [Gods](https://oldschool.runescape.wiki/w/Gods) page, © Jagex.
 
 ## Map art
 

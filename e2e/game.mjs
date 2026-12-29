@@ -92,6 +92,8 @@ log("reviewed row:", (await admin.locator(".panel table tr").first().innerText()
 // Both open public pages updated by themselves.
 await watcher.waitForFunction(() => document.querySelectorAll(".feed li").length >= 3, null, { timeout: 8000 });
 log("live feed:", (await watcher.locator(".feed li").allInnerTexts()).slice(0, 3).map((s) => s.replace(/\s+/g, " ")));
+await watcher.waitForSelector(".terr-label-box img");
+log("map labels:", (await watcher.locator(".terr-label-box").allInnerTexts()).map((s) => s.replace(/\s+/g, " ")), "| god symbols on map:", await watcher.locator(".terr-label-box img").count());
 await watcher.screenshot({ path: `${OUT}/public-live.png` });
 await teamsPage.waitForFunction(() => /\d+\s*pts/.test(document.body.innerText) && !document.body.innerText.includes("0 pts"), null, { timeout: 8000 });
 log("public Teams page:", (await teamsPage.locator(".team-card").first().innerText()).replace(/\s+/g, " ").slice(0, 160));

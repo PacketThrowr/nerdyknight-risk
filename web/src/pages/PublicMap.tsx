@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api, fetchBoard, type Board, type GameEvent } from "../api";
 import { BoardMap } from "../components/BoardMap";
 import { describeEvent, timeAgo, useLive } from "../live";
+import { GodIcon } from "../gods";
 
 // The board everyone sees: live map, standings and what's happening.
 export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
@@ -60,6 +61,7 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
               {ranked.map((t) => (
                 <li key={t.id}>
                   <span className="swatch" style={{ background: t.color }} />
+                  <GodIcon god={t.god} size={18} />
                   <span className="grow">{t.name}</span>
                   <span className="muted" title="Territories held">
                     {t.held} ⚑

@@ -1,0 +1,1 @@
+ALTER TABLE "teams" ADD COLUMN "god" text DEFAULT 'guthix' NOT NULL;

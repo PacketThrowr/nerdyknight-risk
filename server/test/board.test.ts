@@ -197,9 +197,9 @@ test("links connect two territories once, in either order, and can be removed", 
 
 test("teams: unique names, members move between teams, counts on the board", async () => {
   ctx = await setupWithUsers();
-  const red = (await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "Red Knights", color: "#c0392b" } })).json();
-  const blue = (await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "Blue Knights", color: "#2e86de" } })).json();
-  expect((await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "Red Knights", color: "#000000" } })).statusCode).toBe(409);
+  const red = (await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "Red Knights", god: "zamorak", color: "#c0392b" } })).json();
+  const blue = (await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "Blue Knights", god: "saradomin", color: "#2e86de" } })).json();
+  expect((await ctx.app.inject({ method: "POST", url: "/api/admin/teams", cookies: ctx.admin, payload: { name: "Red Knights", god: "zamorak", color: "#000000" } })).statusCode).toBe(409);
 
   const users = (await ctx.app.inject({ url: "/api/admin/users", cookies: ctx.admin })).json();
   const player = users.find((u: { username: string }) => u.username === "player");
@@ -210,8 +210,8 @@ test("teams: unique names, members move between teams, counts on the board", asy
   await ctx.app.inject({ method: "PUT", url: `/api/admin/teams/${blue.id}/members/${player.id}`, cookies: ctx.admin });
   const teams = (await ctx.app.inject("/api/board")).json().teams;
   expect(teams).toEqual([
-    { id: blue.id, name: "Blue Knights", color: "#2e86de", members: 1, points: 0, held: 0 },
-    { id: red.id, name: "Red Knights", color: "#c0392b", members: 0, points: 0, held: 0 },
+    { id: blue.id, name: "Blue Knights", color: "#2e86de", god: "saradomin", members: 1, points: 0, held: 0 },
+    { id: red.id, name: "Red Knights", color: "#c0392b", god: "zamorak", members: 0, points: 0, held: 0 },
   ]);
 
   await ctx.app.inject({ method: "DELETE", url: `/api/admin/teams/${blue.id}/members/${player.id}`, cookies: ctx.admin });

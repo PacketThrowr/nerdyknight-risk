@@ -22,6 +22,13 @@
       "when": 1798511046686,
       "tag": "0002_game",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1798514725680,
+      "tag": "0003_gods",
+      "breakpoints": true
     }
   ]
 }

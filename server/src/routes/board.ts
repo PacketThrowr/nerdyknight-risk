@@ -13,7 +13,7 @@ export async function activeMap(db: Db) {
 export async function loadBoard(db: Db) {
   const map = await activeMap(db);
   const teamRows = await db
-    .select({ id: teams.id, name: teams.name, color: teams.color, members: count(teamMembers.userId) })
+    .select({ id: teams.id, name: teams.name, color: teams.color, god: teams.god, members: count(teamMembers.userId) })
     .from(teams)
     .leftJoin(teamMembers, eq(teamMembers.teamId, teams.id))
     .groupBy(teams.id)
