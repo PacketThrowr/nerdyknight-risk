@@ -449,7 +449,7 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
     if (raw === undefined) return undefined;
     const dice = parseDice(raw);
     if (!dice) {
-      bad(reply, "damage: use dice like 1d6, 2d4+1, 3d8-2, 2d20kh1 (keep highest), 2d20kl1 (keep lowest), or a number (1-100)");
+      bad(reply, "damage: use dice like 1d6, 2d4+1, 3d8-2, 2d20kh1 (keep highest), 2d20kl1 (keep lowest), 19-10d2 (a number minus dice), or a number (1-100)");
       return null;
     }
     return formatDice(dice);

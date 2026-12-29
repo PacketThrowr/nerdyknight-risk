@@ -20,6 +20,8 @@ export interface CardInput {
   // Indexes of dice that didn't count (keep highest/lowest): drawn faded and crossed out.
   dropped?: number[];
   modifier: number;
+  // "19-10d2": the modifier comes first and the dice are taken off it.
+  subtract?: boolean;
   total: number;
   kind: "attack" | "heal";
   amount: number;
@@ -87,11 +89,19 @@ export function cardSvg(c: CardInput, webDir?: string): string {
   const heal = c.kind === "heal";
   const verb = heal ? "HEALS" : "ATTACKS";
 
-  // Dice row: as many as fit, sized to the count.
+  // Dice row: as many as fit, sized to the count; past 10 dice, two rows.
   const n = Math.max(1, c.rolls.length);
-  const size = Math.max(44, Math.min(92, Math.floor(560 / n) - 14));
-  const gap = Math.max(8, Math.min(16, size * 0.18));
+  const rows = n > 10 ? 2 : 1;
+  const perRow = Math.ceil(n / rows);
+  // "19 − …": the number in front takes some of the row.
+  const lead = c.subtract && c.rolls.length ? 62 + 23 * String(c.modifier).length : 0;
+  // Shrink to fit so the row never runs into the total.
+  const slot = (570 - lead) / perRow;
+  const size = Math.floor(Math.min(rows > 1 ? 46 : 92, slot * 0.84));
+  const gap = Math.min(16, slot - size);
+  const height = rows * size + (rows - 1) * gap;
   const diceY = 170;
+  const midY = (fs: number) => diceY + height / 2 + fs * 0.36;
   const dropped = new Set(c.dropped ?? []);
   const kept = c.rolls.filter((_, i) => !dropped.has(i));
   const best = kept.length ? Math.max(...kept) : 0;
@@ -101,26 +111,33 @@ export function cardSvg(c: CardInput, webDir?: string): string {
     dice.push(`<text x="${x}" y="${diceY + 62}" font-family="${FONT}" font-size="54" font-weight="bold" fill="#f1f3f7">${c.total}</text>`);
     x += 90;
   }
+  if (c.subtract && c.rolls.length) {
+    dice.push(`<text x="${x}" y="${midY(36)}" font-family="${FONT}" font-size="36" font-weight="bold" fill="#cfd3dc">${c.modifier} −</text>`);
+    x += lead;
+  }
+  const rowX = x;
   c.rolls.forEach((v, i) => {
-    dice.push(die(x, diceY, size, v, c.sides, accent, !dropped.has(i) && c.rolls.length > 1 && v === best && v === c.sides, dropped.has(i)));
-    x += size + gap;
-    if (i < c.rolls.length - 1) x += 0;
+    const dx = rowX + (i % perRow) * (size + gap);
+    const dy = diceY + Math.floor(i / perRow) * (size + gap);
+    dice.push(die(dx, dy, size, v, c.sides, accent, !c.subtract && !dropped.has(i) && c.rolls.length > 1 && v === best && v === c.sides, dropped.has(i)));
   });
+  if (c.rolls.length) x = rowX + perRow * (size + gap);
   // Keep highest/lowest: say what counted, under the dice.
   const keep = /k([hl])(\d+)/.exec(c.dice);
   if (keep && dropped.size) {
     const n = Number(keep[2]);
     const what = `${keep[1] === "h" ? "Highest" : "Lowest"} ${n === 1 ? "die" : `${n} dice`} kept${n === 1 ? (keep[1] === "h" ? " · advantage" : " · disadvantage") : ""}`;
-    dice.push(`<text x="60" y="${diceY + size + 24}" font-family="${FONT}" font-size="15" fill="#9aa1b2">${esc(what)}</text>`);
+    dice.push(`<text x="60" y="${diceY + height + 24}" font-family="${FONT}" font-size="15" fill="#9aa1b2">${esc(what)}</text>`);
   }
-  if (c.modifier !== 0) {
-    dice.push(`<text x="${x + 4}" y="${diceY + size * 0.66}" font-family="${FONT}" font-size="${Math.max(28, size * 0.5)}" font-weight="bold" fill="#cfd3dc">${c.modifier > 0 ? "+" : "−"}${Math.abs(c.modifier)}</text>`);
+  if (c.modifier !== 0 && !c.subtract) {
+    const fs = Math.max(28, Math.min(46, size * 0.5));
+    dice.push(`<text x="${x + 4}" y="${midY(fs)}" font-family="${FONT}" font-size="${fs}" font-weight="bold" fill="#cfd3dc">${c.modifier > 0 ? "+" : "−"}${Math.abs(c.modifier)}</text>`);
     x += Math.max(60, size * 0.9);
   }
 
   // Total badge on the right of the dice.
   const totalX = Math.max(x + 40, 700);
-  const totalCy = diceY + Math.max(size, 80) / 2;
+  const totalCy = diceY + Math.max(height, 80) / 2;
   const total = [
     `<text x="${totalX - 26}" y="${totalCy + 14}" font-family="${FONT}" font-size="40" fill="#8f96a6" text-anchor="end">=</text>`,
     `<circle cx="${totalX + 60}" cy="${totalCy}" r="62" fill="${accent}" opacity="0.25"/>`,

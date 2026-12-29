@@ -101,3 +101,20 @@ test("a roll can come out to 0 (never below): 1d3-2 deals 0, 0 or 1", () => {
   ]);
   expect(parseDice("2d3kh1-2")).toEqual({ count: 2, sides: 3, modifier: -2, keep: { mode: "h", n: 1 } });
 });
+
+test("a number minus dice: 19-10d2", () => {
+  const d = parseDice("19-10d2")!;
+  expect(d).toEqual({ count: 10, sides: 2, modifier: 19, subtract: true });
+  expect(formatDice(parseDice(" 19 - 10D2 ")!)).toBe("19-10d2");
+  expect(diceRange(d)).toEqual({ min: 0, max: 9 });
+  // All 1s: 19 - 10 = 9; all 2s: 19 - 20 is below 0, so 0.
+  expect(roll(d, () => 0)).toEqual({ rolls: Array(10).fill(1), dropped: [], total: 9 });
+  expect(roll(d, () => 0.99)).toEqual({ rolls: Array(10).fill(2), dropped: [], total: 0 });
+  expect(roll(parseDice("20-10d2")!, () => 0.5).total).toBe(0);
+  expect(roll(parseDice("10-2d6kh1")!, () => 0.99)).toEqual({ rolls: [6, 6], dropped: [1], total: 4 });
+  expect(formatDice(parseDice("10-2d6kh1")!)).toBe("10-2d6kh1");
+  // It must be able to do at least 1.
+  expect(parseDice("10-10d2")).toBeNull();
+  expect(parseDice("101-1d2")).toBeNull();
+  expect(parseDice("19-10d2+1")).toBeNull();
+});

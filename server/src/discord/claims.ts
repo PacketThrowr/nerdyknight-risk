@@ -125,6 +125,7 @@ export async function rollMessage(c: Claim, config: Config, onCardError: (err: u
         rolls: r.rolls,
         dropped: r.dropped,
         modifier: dice.modifier,
+        subtract: !!dice.subtract,
         total: r.total,
         kind: r.kind,
         amount: r.amount,
@@ -153,7 +154,7 @@ export async function rollMessage(c: Claim, config: Config, onCardError: (err: u
           author: { name: `${c.team.name} ${heal ? "heals" : "attacks"} ${t.name}`, icon_url: godUrl(config, c.team.god) },
           title: `🎲 ${c.task.name}: ${r.dice} → ${r.total}`,
           description: [
-            `${diceEmoji(r.rolls, dice.sides, r.dropped)}${dice.modifier ? ` ${dice.modifier > 0 ? "+" : "−"} ${Math.abs(dice.modifier)}` : ""} = **${r.total}**`,
+            `${dice.subtract ? `${dice.modifier} − ` : ""}${diceEmoji(r.rolls, dice.sides, r.dropped)}${dice.modifier && !dice.subtract ? ` ${dice.modifier > 0 ? "+" : "−"} ${Math.abs(dice.modifier)}` : ""} = **${r.total}**`,
             `${heal ? "Healing" : "Damage"}: **${r.amount}** · ${hpLine}`,
             outcome,
           ].join("\n"),
