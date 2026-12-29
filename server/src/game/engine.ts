@@ -130,7 +130,7 @@ export async function applySubmission(tx: Tx, opts: { submissionId: string; revi
   const [team] = await tx.select().from(teams).where(eq(teams.id, sub.teamId));
   const [player] = await tx.select().from(users).where(eq(users.id, sub.userId));
 
-  const { rolls, total } = roll(dice, opts.rng);
+  const { rolls, dropped, total } = roll(dice, opts.rng);
   const kind: "attack" | "heal" = target.ownerTeamId === sub.teamId ? "heal" : "attack";
   const hpBefore = target.currentHp;
   let amount: number, hpAfter: number, captured = false;
@@ -151,6 +151,7 @@ export async function applySubmission(tx: Tx, opts: { submissionId: string; revi
   const result: SubmissionResult = {
     dice: formatDice(dice),
     rolls,
+    ...(dropped.length ? { dropped } : {}),
     total,
     territoryId: target.id,
     kind,
@@ -174,8 +175,8 @@ export async function applySubmission(tx: Tx, opts: { submissionId: string; revi
   const base = { actorUserId: sub.userId, teamId: sub.teamId, territoryId: target.id, submissionId: sub.id };
   const list: NewEvent[] = [
     kind === "heal"
-      ? { ...base, type: "heal", data: { ...names, dice: result.dice, rolls, total, healed: amount, hpBefore, hpAfter, maxHp: target.maxHp } }
-      : { ...base, type: "attack", data: { ...names, dice: result.dice, rolls, total, dealt: amount, hpBefore, hpAfter: captured ? 0 : hpAfter, maxHp: target.maxHp } },
+      ? { ...base, type: "heal", data: { ...names, dice: result.dice, rolls, dropped, total, healed: amount, hpBefore, hpAfter, maxHp: target.maxHp } }
+      : { ...base, type: "attack", data: { ...names, dice: result.dice, rolls, dropped, total, dealt: amount, hpBefore, hpAfter: captured ? 0 : hpAfter, maxHp: target.maxHp } },
   ];
   let previousOwner: { name: string; color: string; god: string; discordChannelId: string | null } | undefined;
   if (captured) {

@@ -108,6 +108,8 @@ export interface GameEvent {
 export interface SubmissionResult {
   dice: string;
   rolls: number[];
+  // Indexes of dice that didn't count (keep highest/lowest).
+  dropped?: number[];
   total: number;
   territoryId: string;
   kind: "attack" | "heal";

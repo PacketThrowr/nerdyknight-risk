@@ -17,6 +17,8 @@ export interface CardInput {
   dice: string; // "2d6+1"
   sides: number; // 0 for a flat number
   rolls: number[];
+  // Indexes of dice that didn't count (keep highest/lowest): drawn faded and crossed out.
+  dropped?: number[];
   modifier: number;
   total: number;
   kind: "attack" | "heal";
@@ -54,9 +56,10 @@ const PIPS: Record<number, [number, number][]> = {
   6: [[0.27, 0.25], [0.73, 0.25], [0.27, 0.5], [0.73, 0.5], [0.27, 0.75], [0.73, 0.75]],
 };
 
-function die(x: number, y: number, size: number, value: number, sides: number, accent: string, best: boolean) {
+function die(x: number, y: number, size: number, value: number, sides: number, accent: string, best: boolean, dropped = false) {
   const r = size * 0.18;
   const parts = [
+    dropped ? `<g opacity="0.5">` : "<g>",
     `<rect x="${x + 3}" y="${y + 5}" width="${size}" height="${size}" rx="${r}" fill="#000" opacity="0.35"/>`,
     `<rect x="${x}" y="${y}" width="${size}" height="${size}" rx="${r}" fill="url(#dieFace)" stroke="${best ? accent : "#d8d2c2"}" stroke-width="${best ? 4 : 2}"/>`,
   ];
@@ -65,6 +68,15 @@ function die(x: number, y: number, size: number, value: number, sides: number, a
   } else {
     parts.push(`<text x="${x + size / 2}" y="${y + size * 0.6}" font-family="${FONT}" font-size="${size * 0.46}" font-weight="bold" fill="#1b1b22" text-anchor="middle">${value}</text>`);
     parts.push(`<text x="${x + size / 2}" y="${y + size * 0.86}" font-family="${FONT}" font-size="${size * 0.16}" fill="#6b6a73" text-anchor="middle">d${sides}</text>`);
+  }
+  parts.push("</g>");
+  // A dropped die: crossed out.
+  if (dropped) {
+    const p = size * 0.12;
+    parts.push(
+      `<line x1="${x + p}" y1="${y + p}" x2="${x + size - p}" y2="${y + size - p}" stroke="#ff5a5a" stroke-opacity="0.7" stroke-width="${Math.max(3, size * 0.05)}" stroke-linecap="round"/>`,
+      `<line x1="${x + size - p}" y1="${y + p}" x2="${x + p}" y2="${y + size - p}" stroke="#ff5a5a" stroke-opacity="0.7" stroke-width="${Math.max(3, size * 0.05)}" stroke-linecap="round"/>`,
+    );
   }
   return parts.join("");
 }
@@ -80,7 +92,9 @@ export function cardSvg(c: CardInput, webDir?: string): string {
   const size = Math.max(44, Math.min(92, Math.floor(560 / n) - 14));
   const gap = Math.max(8, Math.min(16, size * 0.18));
   const diceY = 170;
-  const best = c.rolls.length ? Math.max(...c.rolls) : 0;
+  const dropped = new Set(c.dropped ?? []);
+  const kept = c.rolls.filter((_, i) => !dropped.has(i));
+  const best = kept.length ? Math.max(...kept) : 0;
   let x = 60;
   const dice: string[] = [];
   if (c.rolls.length === 0) {
@@ -88,10 +102,17 @@ export function cardSvg(c: CardInput, webDir?: string): string {
     x += 90;
   }
   c.rolls.forEach((v, i) => {
-    dice.push(die(x, diceY, size, v, c.sides, accent, c.rolls.length > 1 && v === best && v === c.sides));
+    dice.push(die(x, diceY, size, v, c.sides, accent, !dropped.has(i) && c.rolls.length > 1 && v === best && v === c.sides, dropped.has(i)));
     x += size + gap;
     if (i < c.rolls.length - 1) x += 0;
   });
+  // Keep highest/lowest: say what counted, under the dice.
+  const keep = /k([hl])(\d+)/.exec(c.dice);
+  if (keep && dropped.size) {
+    const n = Number(keep[2]);
+    const what = `${keep[1] === "h" ? "Highest" : "Lowest"} ${n === 1 ? "die" : `${n} dice`} kept${n === 1 ? (keep[1] === "h" ? " · advantage" : " · disadvantage") : ""}`;
+    dice.push(`<text x="60" y="${diceY + size + 24}" font-family="${FONT}" font-size="15" fill="#9aa1b2">${esc(what)}</text>`);
+  }
   if (c.modifier !== 0) {
     dice.push(`<text x="${x + 4}" y="${diceY + size * 0.66}" font-family="${FONT}" font-size="${Math.max(28, size * 0.5)}" font-weight="bold" fill="#cfd3dc">${c.modifier > 0 ? "+" : "−"}${Math.abs(c.modifier)}</text>`);
     x += Math.max(60, size * 0.9);
@@ -188,7 +209,8 @@ export async function renderCard(c: CardInput, webDir?: string): Promise<Buffer>
 }
 
 // Unicode die faces for d6 rolls in the text version of the message.
-export function diceEmoji(rolls: number[], sides: number) {
-  if (sides === 6) return rolls.map((v) => "⚀⚁⚂⚃⚄⚅"[v - 1]).join(" ");
-  return rolls.map((v) => `\`${v}\``).join(" ");
+// Dice that didn't count (keep highest/lowest) are struck through.
+export function diceEmoji(rolls: number[], sides: number, dropped: number[] = []) {
+  const face = (v: number) => (sides === 6 ? "⚀⚁⚂⚃⚄⚅"[v - 1]! : `\`${v}\``);
+  return rolls.map((v, i) => (dropped.includes(i) ? `~~${face(v)}~~` : face(v))).join(" ");
 }

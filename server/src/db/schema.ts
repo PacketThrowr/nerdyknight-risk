@@ -224,6 +224,8 @@ export const submissions = pgTable(
 export interface SubmissionResult {
   dice: string;
   rolls: number[];
+  // Indexes into rolls of dice that didn't count (keep highest/lowest).
+  dropped?: number[];
   total: number;
   territoryId: string;
   // attack: damage to someone else's (or unclaimed) territory; heal: the

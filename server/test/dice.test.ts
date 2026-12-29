@@ -30,11 +30,61 @@ test("range is min..max", () => {
 
 test("rolls stay in range and use the rng", () => {
   const d = parseDice("3d6+2")!;
-  expect(roll(d, () => 0)).toEqual({ rolls: [1, 1, 1], total: 5 });
-  expect(roll(d, () => 0.9999)).toEqual({ rolls: [6, 6, 6], total: 20 });
+  expect(roll(d, () => 0)).toEqual({ rolls: [1, 1, 1], dropped: [], total: 5 });
+  expect(roll(d, () => 0.9999)).toEqual({ rolls: [6, 6, 6], dropped: [], total: 20 });
   for (let i = 0; i < 500; i++) {
     const { total } = roll(d);
     expect(total).toBeGreaterThanOrEqual(5);
     expect(total).toBeLessThanOrEqual(20);
   }
+});
+
+// ------------------------------------------------- keep highest / lowest
+
+test.each([
+  ["2d3kh1", { count: 2, sides: 3, modifier: 0, keep: { mode: "h", n: 1 } }],
+  ["2D20KL1", { count: 2, sides: 20, modifier: 0, keep: { mode: "l", n: 1 } }],
+  ["2d20kh", { count: 2, sides: 20, modifier: 0, keep: { mode: "h", n: 1 } }], // kh alone keeps 1
+  ["4d6kh3+2", { count: 4, sides: 6, modifier: 2, keep: { mode: "h", n: 3 } }],
+  [" 3d8 kl2 - 1 ", { count: 3, sides: 8, modifier: -1, keep: { mode: "l", n: 2 } }],
+  ["2d6kh2", { count: 2, sides: 6, modifier: 0 }], // keeping them all is a plain roll
+])("parses %s", (input, expected) => {
+  expect(parseDice(input)).toEqual(expected);
+});
+
+test.each(["2d6kh3", "2d6kh0", "2d6kx1", "2d6k1", "2d6kh1kh1", "1d6+1kh1", "2d6kh1-1"])("rejects %j", (input) => {
+  expect(parseDice(input)).toBeNull();
+});
+
+test("keep highest/lowest: canonical form and range", () => {
+  expect(formatDice(parseDice("2D3 KH1")!)).toBe("2d3kh1");
+  expect(formatDice(parseDice("4d6kh3+2")!)).toBe("4d6kh3+2");
+  expect(formatDice(parseDice("2d20kl")!)).toBe("2d20kl1");
+  expect(diceRange(parseDice("2d3kh1")!)).toEqual({ min: 1, max: 3 });
+  expect(diceRange(parseDice("4d6kh3+2")!)).toEqual({ min: 5, max: 20 });
+});
+
+// An rng that returns these values in turn.
+const seq = (...xs: number[]) => {
+  let i = 0;
+  return () => xs[i++ % xs.length]!;
+};
+
+test("keep highest keeps the best, keep lowest the worst; the rest are dropped", () => {
+  // d3: 0 -> 1, 0.5 -> 2, 0.9 -> 3
+  expect(roll(parseDice("2d3kh1")!, seq(0, 0.9))).toEqual({ rolls: [1, 3], dropped: [0], total: 3 });
+  expect(roll(parseDice("2d3kl1")!, seq(0, 0.9))).toEqual({ rolls: [1, 3], dropped: [1], total: 1 });
+  expect(roll(parseDice("4d6kh3+2")!, seq(0.5, 0, 0.99, 0.5))).toEqual({ rolls: [4, 1, 6, 4], dropped: [1], total: 16 });
+  // Ties: the later die is dropped.
+  expect(roll(parseDice("2d3kh1")!, seq(0.5, 0.5))).toEqual({ rolls: [2, 2], dropped: [1], total: 2 });
+  // Without keep, nothing is dropped.
+  expect(roll(parseDice("2d6")!, seq(0, 0))).toEqual({ rolls: [1, 1], dropped: [], total: 2 });
+  // Advantage really is better on average.
+  const avg = (expr: string) => {
+    let sum = 0;
+    for (let i = 0; i < 4000; i++) sum += roll(parseDice(expr)!).total;
+    return sum / 4000;
+  };
+  expect(avg("2d20kh1")).toBeGreaterThan(avg("1d20") + 2);
+  expect(avg("2d20kl1")).toBeLessThan(avg("1d20") - 2);
 });

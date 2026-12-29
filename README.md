@@ -73,6 +73,7 @@ Nothing needs installing locally except Docker:
 
 ### Rules in detail
 
+- Dice: `1d6`, `2d4+1`, `3d8-2`, a flat number, or keep highest/lowest: `2d3kh1` rolls two d3s and keeps the higher (advantage), `2d3kl1` the lower (disadvantage), `4d6kh3+2` keeps the best three plus 2. The roll card shows every die, the dropped ones crossed out.
 - Damage is the task's dice roll; only the HP actually left counts for damage points (no overkill points).
 - A region's items only count against that region; they heal it (capped at max HP, no points) when the claiming team holds it. Deleting the region makes its group count anywhere; deleting a group makes its items ungrouped.
 - A capture sets the region's owner to the attacking team and its HP to half its base HP, rounded up (or its base or max HP: a setting). A team that loses its last region is told in its channel that it can now attack anywhere.

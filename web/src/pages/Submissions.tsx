@@ -111,7 +111,11 @@ export function Submissions() {
                       {r ? (
                         <>
                           <span className="mono">{r.dice}</span> → <strong>{r.total}</strong>
-                          <div className="muted small">{r.rolls.length ? `rolled ${r.rolls.join(", ")}` : "flat"}</div>
+                          <div className="muted small">
+                            {r.rolls.length
+                              ? `rolled ${r.rolls.map((v, i) => (r.dropped?.includes(i) ? `(${v})` : String(v))).join(", ")}${r.dropped?.length ? " · (dropped)" : ""}`
+                              : "flat"}
+                          </div>
                         </>
                       ) : (
                         <span className="dice-chip">🎲 {s.task.damage}</span>

@@ -20,17 +20,27 @@ export function useLive(handlers: { onBoard?: () => void; onEvent?: (e: GameEven
 }
 
 // One line of the feed, in words.
+// "4+2" for the dice that counted, "(dropped 1)" for keep-highest/lowest.
+function rollsText(d: Record<string, unknown>) {
+  const rolls = Array.isArray(d.rolls) ? (d.rolls as number[]) : [];
+  if (!rolls.length) return "";
+  const dropped = Array.isArray(d.dropped) ? (d.dropped as number[]) : [];
+  const kept = rolls.filter((_, i) => !dropped.includes(i));
+  const gone = rolls.filter((_, i) => dropped.includes(i));
+  return `: ${kept.join("+")}${gone.length ? `, dropped ${gone.join(", ")}` : ""}`;
+}
+
 export function describeEvent(e: GameEvent): string {
   const d = e.data as Record<string, string | number | null | number[]>;
   switch (e.type) {
     case "submitted":
       return `${d.player} (${d.team}) claims ${d.task} against ${d.territory}, waiting for staff`;
     case "attack":
-      return `${d.team} hits ${d.territory} for ${d.dealt} (${d.dice}${Array.isArray(d.rolls) && d.rolls.length ? `: ${d.rolls.join("+")}` : ""}) — ${d.hpAfter} HP left · ${d.player}'s ${d.task}`;
+      return `${d.team} hits ${d.territory} for ${d.dealt} (${d.dice}${rollsText(d)}) — ${d.hpAfter} HP left · ${d.player}'s ${d.task}`;
     case "capture":
       return `${d.team} captured ${d.territory}${d.from ? ` from ${d.from}` : ""}!`;
     case "heal":
-      return `${d.team} healed ${d.territory} +${d.healed} (${d.dice}${Array.isArray(d.rolls) && d.rolls.length ? `: ${d.rolls.join("+")}` : ""}) — ${d.hpAfter}/${d.maxHp} HP · ${d.player}'s ${d.task}`;
+      return `${d.team} healed ${d.territory} +${d.healed} (${d.dice}${rollsText(d)}) — ${d.hpAfter}/${d.maxHp} HP · ${d.player}'s ${d.task}`;
     case "rejected":
       return d.undone ? `${d.player}'s ${d.task} roll was undone by staff: ${d.reason}` : `${d.player}'s ${d.task} claim was denied: ${d.reason}`;
     case "regen":

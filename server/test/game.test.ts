@@ -319,6 +319,27 @@ test("only staff can press the buttons; Approve rolls and posts the roll card in
   expect((await approveOnSite(ctx, sub.id)).json().error).toMatch(/already approved/);
 });
 
+test("keep-highest dice: both dice shown, the dropped one struck through; only the best counts", async () => {
+  const xs = [0, 0.9]; // d3s: 1 then 3
+  let i = 0;
+  ctx = await setupWithUsers({ rng: () => xs[i++ % 2]! });
+  const w = await world(ctx);
+  const adv = await w.inj("POST", "/api/admin/tasks", { name: "Lucky drop", damage: " 2D3 KH1 " });
+  expect(adv.json().damage).toBe("2d3kh1");
+  expect((await w.inj("POST", "/api/admin/tasks", { name: "Bad", damage: "2d3kh3" })).json().error).toMatch(/2d20kh1 \(keep highest\)/);
+  await start(ctx);
+  const { sub } = await redClaims(ctx, w, adv.json().id);
+  const { thread } = await claimThread(ctx, sub.id);
+  await button(ctx, `approve:${sub.id}`, thread.id);
+  const roll = await rollIn(ctx, thread.id);
+  const e = embedOf(roll.body);
+  expect(e.title).toBe("🎲 Lucky drop: 2d3kh1 → 3");
+  expect(e.description).toContain("~~`1`~~ `3` = **3**");
+  expect(e.description).toContain("Damage: **3** · 10 → 7 / 15 HP");
+  expect((await queue(ctx, "all")).submissions[0].result).toMatchObject({ dice: "2d3kh1", rolls: [1, 3], dropped: [0], total: 3 });
+  expect((await ctx.app.inject("/api/events")).json()[0]).toMatchObject({ type: "attack", data: { rolls: [1, 3], dropped: [0], dealt: 3 } });
+});
+
 test("a configured staff role replaces the name rule", async () => {
   ctx = await setupWithUsers();
   const w = await world(ctx);
