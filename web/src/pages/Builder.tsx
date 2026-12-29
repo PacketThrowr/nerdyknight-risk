@@ -191,6 +191,7 @@ export function Builder() {
               }, "Deleted");
             }}
             onUnlink={(otherId) => act(() => api.del("/api/admin/links", { aId: selected.id, bId: otherId }), "Unlinked")}
+            onSaveState={(body) => act(() => api.patch(`/api/admin/territories/${selected.id}/state`, body), "Owner/HP saved")}
           />
         )}
 
@@ -291,6 +292,7 @@ function TerritoryPanel(props: {
   onSave: (f: TerritoryFields) => void;
   onDelete: () => void;
   onUnlink: (otherId: string) => void;
+  onSaveState: (body: { ownerTeamId?: string | null; currentHp?: number }) => void;
 }) {
   const t = props.territory;
   const owner = t.ownerTeamId ? props.board.teams.find((x) => x.id === t.ownerTeamId) : null;
@@ -319,6 +321,7 @@ function TerritoryPanel(props: {
           Delete
         </button>
       </TerritoryFieldsForm>
+      <OwnerControls territory={t} board={props.board} onSave={props.onSaveState} />
       <h4>Neighbours ({props.neighbours.length})</h4>
       {props.neighbours.length === 0 ? (
         <p className="muted">None yet: use "Link neighbours". Without links nobody can attack it.</p>
@@ -473,5 +476,49 @@ function Summary({ board }: { board: Board }) {
         </p>
       )}
     </div>
+  );
+}
+
+// Who holds it and its current HP: for setting each team's starting land, or
+// correcting mistakes. Changes appear in the public feed.
+function OwnerControls({ territory, board, onSave }: { territory: Territory; board: Board; onSave: (b: { ownerTeamId?: string | null; currentHp?: number }) => void }) {
+  const [owner, setOwner] = useState(territory.ownerTeamId ?? "");
+  const [hp, setHp] = useState(territory.currentHp);
+  return (
+    <>
+      <h4>Owner and HP</h4>
+      <div className="row">
+        <label className="field">
+          Held by
+          <select value={owner} onChange={(e) => setOwner(e.target.value)}>
+            <option value="">Unclaimed</option>
+            {board.teams.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="field">
+          Current HP
+          <input type="number" min={1} max={territory.maxHp} value={hp} onChange={(e) => setHp(Number(e.target.value))} />
+        </label>
+      </div>
+      <div className="actions">
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={() =>
+            onSave({
+              ...(owner !== (territory.ownerTeamId ?? "") ? { ownerTeamId: owner || null } : {}),
+              ...(hp !== territory.currentHp ? { currentHp: hp } : {}),
+            })
+          }
+        >
+          Set owner / HP
+        </button>
+      </div>
+      <p className="hint">Use this to give each team its starting territory: a team can only attack land linked to what it holds.</p>
+    </>
   );
 }

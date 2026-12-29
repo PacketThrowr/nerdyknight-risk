@@ -1,10 +1,10 @@
-import { boolean, check, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigserial, boolean, check, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { sql } from "drizzle-orm";
 
 // People and sessions; the settings store the admin GUI edits (HP
-// regeneration, points, ...); and the board: the uploaded map, regions,
-// territories with their neighbour links, teams and tasks. Submissions and
-// the event log come in milestone 3.
+// regeneration, points, ...); the board: the uploaded map, regions,
+// territories with their neighbour links, teams and tasks; and the game:
+// submissions, the points ledger and the event log.
 
 export const users = pgTable("users", {
   id: uuid("id").primaryKey().defaultRandom(),
@@ -54,6 +54,8 @@ export const maps = pgTable(
     // screen pixel. Level 0 fits the whole image in one 256-pixel tile.
     maxZoom: integer("max_zoom").notNull(),
     status: text("status", { enum: ["processing", "ready", "failed"] }).notNull().default("processing"),
+    // Shown on the map, e.g. "Map: OSRS Wiki (CC BY-NC-SA 3.0) · © Jagex".
+    credit: text("credit"),
     error: text("error"),
     isActive: boolean("is_active").notNull().default(false),
     uploadedBy: uuid("uploaded_by").references(() => users.id, { onDelete: "set null" }),
@@ -76,7 +78,9 @@ export const teams = pgTable("teams", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull().unique(),
   color: text("color").notNull(),
-  // Milestone 4: the Discord role synced to its members.
+  // The team's Discord channel: where its players use /submit and where the
+  // bot posts its rolls and results. Whoever posts there is on the team.
+  discordChannelId: text("discord_channel_id").unique(),
   discordRoleId: text("discord_role_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
@@ -150,3 +154,83 @@ export const tasks = pgTable("tasks", {
   isActive: boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// ----------------------------------------------------------------- the game
+
+// A player's claim: "I did <task>; attack <territory>". An admin approves it
+// (the task's dice are rolled against the target) or rejects it.
+export const submissions = pgTable(
+  "submissions",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // The team at the time of submitting (players can move later).
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => tasks.id, { onDelete: "restrict" }),
+    territoryId: uuid("territory_id").references(() => territories.id, { onDelete: "set null" }),
+    note: text("note"),
+    // Stored under DATA_DIR/screenshots; served only to the submitter and admins.
+    screenshot: text("screenshot"),
+    source: text("source", { enum: ["web", "discord"] }).notNull().default("web"),
+    status: text("status", { enum: ["pending", "approved", "rejected"] }).notNull().default("pending"),
+    reviewedBy: uuid("reviewed_by").references(() => users.id, { onDelete: "set null" }),
+    reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+    rejectReason: text("reject_reason"),
+    // The roll on approval: { dice, rolls, total, hpBefore, hpAfter, captured, previousOwnerTeamId }.
+    result: jsonb("result").$type<SubmissionResult>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("submissions_status_idx").on(t.status, t.createdAt), index("submissions_user_idx").on(t.userId)],
+);
+
+export interface SubmissionResult {
+  dice: string;
+  rolls: number[];
+  total: number;
+  territoryId: string;
+  hpBefore: number;
+  hpAfter: number;
+  captured: boolean;
+  previousOwnerTeamId: string | null;
+}
+
+// Every point a team earns, and why: totals are sums, so each can be traced.
+export const points = pgTable(
+  "points",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    amount: integer("amount").notNull(),
+    reason: text("reason", { enum: ["capture", "damage", "hold", "admin"] }).notNull(),
+    territoryId: uuid("territory_id").references(() => territories.id, { onDelete: "set null" }),
+    submissionId: uuid("submission_id").references(() => submissions.id, { onDelete: "set null" }),
+    note: text("note"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("points_team_idx").on(t.teamId)],
+);
+
+// The public feed: everything that happened, newest last.
+export const events = pgTable(
+  "events",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    type: text("type").notNull(),
+    actorUserId: uuid("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+    teamId: uuid("team_id").references(() => teams.id, { onDelete: "set null" }),
+    territoryId: uuid("territory_id").references(() => territories.id, { onDelete: "set null" }),
+    submissionId: uuid("submission_id").references(() => submissions.id, { onDelete: "set null" }),
+    // Names are copied in, so the feed still reads right after renames/deletes.
+    data: jsonb("data").$type<Record<string, unknown>>().notNull().default({}),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("events_created_idx").on(t.createdAt)],
+);

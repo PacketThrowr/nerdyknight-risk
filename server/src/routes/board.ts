@@ -2,6 +2,8 @@ import type { FastifyInstance } from "fastify";
 import { asc, count, eq, inArray } from "drizzle-orm";
 import type { Db } from "../db/client.js";
 import { maps, regions, teamMembers, teams, territories, territoryLinks } from "../db/schema.js";
+import { standings } from "../game/engine.js";
+import { getSettings } from "../game/settings.js";
 
 export async function activeMap(db: Db) {
   return (await db.select().from(maps).where(eq(maps.isActive, true)).limit(1))[0] ?? null;
@@ -16,7 +18,11 @@ export async function loadBoard(db: Db) {
     .leftJoin(teamMembers, eq(teamMembers.teamId, teams.id))
     .groupBy(teams.id)
     .orderBy(asc(teams.name));
-  if (!map) return { map: null, regions: [], territories: [], links: [], teams: teamRows };
+  const score = await standings(db);
+  const settings = await getSettings(db);
+  const teamsOut = teamRows.map((t) => ({ ...t, points: score.get(t.id)?.points ?? 0, held: score.get(t.id)?.held ?? 0 }));
+  const game = { running: settings.running };
+  if (!map) return { map: null, regions: [], territories: [], links: [], teams: teamsOut, game };
 
   const regionRows = await db.select().from(regions).where(eq(regions.mapId, map.id)).orderBy(asc(regions.name));
   const terrRows = await db.select().from(territories).where(eq(territories.mapId, map.id)).orderBy(asc(territories.name));
@@ -34,6 +40,7 @@ export async function loadBoard(db: Db) {
       tileUrl: `/map-files/${map.id}/tiles/{z}/{y}/{x}.webp`,
       blankTileUrl: `/map-files/${map.id}/tiles/blank.png`,
       previewUrl: `/map-files/${map.id}/preview.webp`,
+      credit: map.credit,
     },
     regions: regionRows.map(({ id, name, color }) => ({ id, name, color })),
     territories: terrRows.map((t) => ({
@@ -47,7 +54,8 @@ export async function loadBoard(db: Db) {
       ownerTeamId: t.ownerTeamId,
     })),
     links: links.map((l) => [l.aId, l.bId] as [string, string]),
-    teams: teamRows,
+    teams: teamsOut,
+    game,
   };
 }
 

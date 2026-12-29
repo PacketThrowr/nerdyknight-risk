@@ -19,3 +19,11 @@ test("unknown API paths are JSON 404s", async () => {
   expect(res.statusCode).toBe(404);
   expect(res.json()).toEqual({ error: "not_found" });
 });
+
+test("empty environment variables count as not set", async () => {
+  const { loadConfig } = await import("../src/config.js");
+  const c = loadConfig({ PUBLIC_URL: "http://x", DATABASE_URL: "postgres://x", DISCORD_CLIENT_ID: "1", DISCORD_CLIENT_SECRET: "s", DISCORD_PUBLIC_KEY: "", DISCORD_GUILD_ID: "", ADMIN_DISCORD_IDS: "" });
+  expect(c.DISCORD_PUBLIC_KEY).toBeUndefined();
+  expect(c.DISCORD_GUILD_ID).toBeUndefined();
+  expect(c.ADMIN_DISCORD_IDS).toEqual([]);
+});

@@ -1,11 +1,17 @@
 import type { Me } from "../api";
 import type { Route } from "../App";
 
-const ADMIN_LINKS: [Route, string][] = [
+const PUBLIC_LINKS: [Route, string][] = [
   ["map", "Map"],
-  ["builder", "Map builder"],
   ["teams", "Teams"],
   ["tasks", "Tasks"],
+];
+const ADMIN_LINKS: [Route, string][] = [
+  ["submissions", "Submissions"],
+  ["builder", "Map builder"],
+  ["manage-teams", "Manage teams"],
+  ["manage-tasks", "Manage tasks"],
+  ["settings", "Settings"],
 ];
 
 export function Header({ me, route, onLogout }: { me: Me | null | undefined; route: Route; onLogout: () => void }) {
@@ -17,15 +23,13 @@ export function Header({ me, route, onLogout }: { me: Me | null | undefined; rou
         </span>
         <span className="brand-name">NerdyKnights Risk</span>
       </a>
-      {me?.isAdmin && (
-        <nav className="nav">
-          {ADMIN_LINKS.map(([r, label]) => (
+      <nav className="nav">
+          {[...PUBLIC_LINKS, ...(me?.isAdmin ? ADMIN_LINKS : [])].map(([r, label]) => (
             <a key={r} href={`#/${r === "map" ? "" : r}`} className={route === r ? "active" : ""}>
               {label}
             </a>
           ))}
         </nav>
-      )}
       <div className="account">
         {me === undefined ? null : me ? (
           <>
@@ -37,8 +41,8 @@ export function Header({ me, route, onLogout }: { me: Me | null | undefined; rou
             </button>
           </>
         ) : (
-          <a className="btn btn-discord" href="/api/auth/login">
-            Log in with Discord
+          <a className="btn btn-ghost" href="/api/auth/login" title="For game admins. Players use their team's Discord channel.">
+            Admin login
           </a>
         )}
       </div>

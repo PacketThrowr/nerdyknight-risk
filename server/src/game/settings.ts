@@ -1,0 +1,94 @@
+import { eq } from "drizzle-orm";
+import { z } from "zod";
+import type { Db } from "../db/client.js";
+import { settings } from "../db/schema.js";
+
+// A Discord id (channels, roles, users, guilds).
+export const snowflake = z.string().regex(/^\d{17,20}$/, "a Discord id");
+
+// Game settings the admins edit in the GUI. Stored as one JSON row.
+export const gameSettingsSchema = z.object({
+  // Paused: no submissions, no regeneration, no holding points.
+  running: z.boolean(),
+  regen: z.object({
+    enabled: z.boolean(),
+    // Held territories gain `amount` HP every `everyMinutes`, up to max HP.
+    amount: z.number().int().min(1).max(1000),
+    everyMinutes: z.number().int().min(1).max(10_080),
+  }),
+  points: z.object({
+    perCapture: z.number().int().min(0).max(100_000),
+    // Per point of damage actually dealt (overkill doesn't count).
+    perDamage: z.number().int().min(0).max(1000),
+    // Each held territory earns its team this many points per full hour.
+    perTerritoryPerHour: z.number().int().min(0).max(100_000),
+  }),
+  capture: z.object({
+    // HP a territory has right after it's captured.
+    hpAfterCapture: z.enum(["base", "max"]),
+  }),
+  discord: z.object({
+    // Captures and game start/pause are announced here (optional).
+    announceChannelId: snowflake.nullable(),
+    // New submissions are posted here for the admins (optional).
+    reviewChannelId: snowflake.nullable(),
+  }),
+});
+export type GameSettings = z.infer<typeof gameSettingsSchema>;
+
+export const DEFAULT_SETTINGS: GameSettings = {
+  running: false,
+  regen: { enabled: true, amount: 1, everyMinutes: 60 },
+  points: { perCapture: 10, perDamage: 1, perTerritoryPerHour: 1 },
+  capture: { hpAfterCapture: "base" },
+  discord: { announceChannelId: null, reviewChannelId: null },
+};
+
+// Internal clock for the periodic work, never edited by hand: the last time
+// regeneration and holding points were applied (whole intervals only).
+export interface GameClock {
+  lastRegenAt: string | null;
+  lastHoldAt: string | null;
+}
+
+const KEY = "game";
+const CLOCK = "game_clock";
+
+type DbLike = Pick<Db, "select" | "insert">;
+
+export async function getSettings(db: DbLike): Promise<GameSettings> {
+  const row = (await db.select().from(settings).where(eq(settings.key, KEY)).limit(1))[0];
+  // Merge over the defaults so settings added later get sensible values.
+  const merged = deepMerge(DEFAULT_SETTINGS, (row?.value ?? {}) as Partial<GameSettings>);
+  const parsed = gameSettingsSchema.safeParse(merged);
+  return parsed.success ? parsed.data : DEFAULT_SETTINGS;
+}
+
+export async function putSettings(db: DbLike, value: GameSettings) {
+  await db
+    .insert(settings)
+    .values({ key: KEY, value })
+    .onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: new Date() } });
+}
+
+export async function getClock(db: DbLike): Promise<GameClock> {
+  const row = (await db.select().from(settings).where(eq(settings.key, CLOCK)).limit(1))[0];
+  return { lastRegenAt: null, lastHoldAt: null, ...((row?.value ?? {}) as Partial<GameClock>) };
+}
+
+export async function putClock(db: DbLike, value: GameClock) {
+  await db
+    .insert(settings)
+    .values({ key: CLOCK, value })
+    .onConflictDoUpdate({ target: settings.key, set: { value, updatedAt: new Date() } });
+}
+
+function deepMerge<T>(base: T, over: Partial<T>): T {
+  if (typeof base !== "object" || base === null || Array.isArray(base)) return (over ?? base) as T;
+  const out = { ...base } as Record<string, unknown>;
+  for (const [k, v] of Object.entries(over ?? {})) {
+    const b = (base as Record<string, unknown>)[k];
+    out[k] = typeof b === "object" && b !== null && !Array.isArray(b) && typeof v === "object" && v !== null ? deepMerge(b, v) : v;
+  }
+  return out as T;
+}

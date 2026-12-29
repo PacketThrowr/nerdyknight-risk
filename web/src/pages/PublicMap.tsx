@@ -1,18 +1,36 @@
-import { useEffect, useState } from "react";
-import { fetchBoard, type Board } from "../api";
+import { useCallback, useEffect, useState } from "react";
+import { api, fetchBoard, type Board, type GameEvent } from "../api";
 import { BoardMap } from "../components/BoardMap";
+import { describeEvent, timeAgo, useLive } from "../live";
 
-// The board everyone sees.
+// The board everyone sees: live map, standings and what's happening.
 export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
   const [board, setBoard] = useState<Board | null>(null);
+  const [feed, setFeed] = useState<GameEvent[]>([]);
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
+
+  const refresh = useCallback(() => {
     fetchBoard().then(setBoard, (e) => setError(String(e.message ?? e)));
+  }, []);
+  useEffect(() => {
+    refresh();
+    api.get<GameEvent[]>("/api/events?limit=40").then(setFeed, () => {});
+  }, [refresh]);
+  useLive({
+    onBoard: refresh,
+    onEvent: (e) => setFeed((f) => (f.some((x) => x.id === e.id) ? f : [e, ...f].slice(0, 60))),
+  });
+  // Keep "5m ago" fresh.
+  const [, setNow] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setNow((n) => n + 1), 30_000);
+    return () => clearInterval(t);
   }, []);
 
   if (!board) return <div className="page-msg">{error ?? "Loading…"}</div>;
   const ready = board.map?.status === "ready";
-  const held = (teamId: string) => board.territories.filter((t) => t.ownerTeamId === teamId).length;
+  const ranked = [...board.teams].sort((a, b) => b.points - a.points || b.held - a.held);
+  const teamColor = (id: string | null) => board.teams.find((t) => t.id === id)?.color;
 
   return (
     <div className="public">
@@ -27,21 +45,48 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
             </div>
           </div>
         )}
+        {board.map?.credit && <div className="map-credit">{board.map.credit}</div>}
       </div>
-      {ready && board.teams.length > 0 && (
-        <aside className="legend">
-          <h3>Teams</h3>
-          <ul>
-            {board.teams.map((t) => (
-              <li key={t.id}>
-                <span className="swatch" style={{ background: t.color }} />
-                <span className="grow">{t.name}</span>
-                <span className="muted">{held(t.id)} held</span>
-              </li>
-            ))}
-          </ul>
-        </aside>
-      )}
+      <aside className="side">
+        <div className="panel">
+          <div className="panel-head">
+            <h3>Standings</h3>
+            <span className={`badge ${board.game.running ? "badge-live" : ""}`}>{board.game.running ? "Live" : "Paused"}</span>
+          </div>
+          {ranked.length === 0 ? (
+            <p className="muted">No teams yet.</p>
+          ) : (
+            <ol className="standings">
+              {ranked.map((t) => (
+                <li key={t.id}>
+                  <span className="swatch" style={{ background: t.color }} />
+                  <span className="grow">{t.name}</span>
+                  <span className="muted" title="Territories held">
+                    {t.held} ⚑
+                  </span>
+                  <strong title="Points">{t.points}</strong>
+                </li>
+              ))}
+            </ol>
+          )}
+        </div>
+        <div className="panel feed-panel">
+          <h3>Happening</h3>
+          {feed.length === 0 ? (
+            <p className="muted">Nothing yet.</p>
+          ) : (
+            <ul className="feed">
+              {feed.map((e) => (
+                <li key={e.id} className={`feed-${e.type}`}>
+                  <span className="feed-dot" style={{ background: teamColor(e.teamId) ?? "var(--border)" }} />
+                  <span className="grow">{describeEvent(e)}</span>
+                  <span className="muted feed-time">{timeAgo(e.createdAt)}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </aside>
     </div>
   );
 }

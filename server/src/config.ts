@@ -22,6 +22,10 @@ const schema = z.object({
   DISCORD_ADMIN_ROLE_ID: z.string().optional(),
   // Discord user IDs that are always admins (bootstrap, before roles exist).
   ADMIN_DISCORD_IDS: csv,
+  // The bot. The public key verifies the slash-command requests Discord sends
+  // to /api/discord/interactions; the token lets the bot post messages.
+  DISCORD_PUBLIC_KEY: z.string().regex(/^[0-9a-f]{64}$/i).optional(),
+  DISCORD_BOT_TOKEN: z.string().optional(),
   SESSION_TTL_DAYS: z.coerce.number().int().positive().default(30),
   // Where uploaded maps and their tiles are stored (a PVC in the cluster).
   DATA_DIR: z.string().default("/data"),
@@ -32,7 +36,9 @@ const schema = z.object({
 export type Config = z.infer<typeof schema>;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  const parsed = schema.safeParse(env);
+  // An empty variable means "not set" (Compose passes unset ${VAR:-} as "").
+  const cleaned = Object.fromEntries(Object.entries(env).filter(([, v]) => v !== undefined && v !== ""));
+  const parsed = schema.safeParse(cleaned);
   if (!parsed.success) {
     const problems = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`);
     throw new Error(`Invalid configuration:\n  ${problems.join("\n  ")}`);

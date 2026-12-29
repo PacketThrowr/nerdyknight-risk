@@ -26,7 +26,7 @@ const territoryBody = z.object({
   baseHp: hp.optional(),
   maxHp: hp.optional(),
 });
-const teamBody = z.object({ name, color });
+const teamBody = z.object({ name, color, discordChannelId: z.string().regex(/^\d{17,20}$/, "a Discord channel id").nullable().optional() });
 const taskBody = z.object({
   name: z.string().trim().min(1).max(120),
   category: z.string().trim().max(60).nullable().optional(),
@@ -270,6 +270,11 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs }: { 
     return rows.map((r) => ({ ...r, name: r.name ?? r.username }));
   });
 
+  // Teams with their Discord channels (the public board leaves channels out).
+  app.get("/api/admin/teams", async () =>
+    db.select({ id: teams.id, name: teams.name, color: teams.color, discordChannelId: teams.discordChannelId }).from(teams).orderBy(asc(teams.name)),
+  );
+
   app.post("/api/admin/teams", async (req, reply) => {
     const body = parse(teamBody, req.body, reply);
     if (!body) return;
@@ -284,8 +289,9 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs }: { 
     try {
       const [row] = await db.update(teams).set(body).where(eq(teams.id, req.params.id)).returning();
       return row ?? bad(reply, "not_found", 404);
-    } catch {
-      return bad(reply, "A team with that name already exists.", 409);
+    } catch (err) {
+      const constraint = (err as { cause?: { constraint_name?: string }; constraint_name?: string }).cause?.constraint_name ?? (err as { constraint_name?: string }).constraint_name ?? "";
+      return bad(reply, constraint.includes("channel") ? "That channel is already another team's." : "A team with that name already exists.", 409);
     }
   });
 

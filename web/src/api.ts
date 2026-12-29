@@ -1,3 +1,9 @@
+export interface TeamRef {
+  id: string;
+  name: string;
+  color: string;
+}
+
 export interface Me {
   id: string;
   discordId: string;
@@ -18,6 +24,7 @@ export interface BoardMap {
   tileUrl: string;
   blankTileUrl: string;
   previewUrl: string;
+  credit: string | null;
 }
 
 export interface Region {
@@ -42,6 +49,8 @@ export interface Team {
   name: string;
   color: string;
   members: number;
+  points: number;
+  held: number;
 }
 
 export interface Board {
@@ -50,6 +59,7 @@ export interface Board {
   territories: Territory[];
   links: [string, string][];
   teams: Team[];
+  game: { running: boolean };
 }
 
 export interface MapRecord {
@@ -80,6 +90,78 @@ export interface Task {
   damage: string;
   notes: string | null;
   isActive: boolean;
+}
+
+export interface GameEvent {
+  id: number;
+  type: string;
+  teamId: string | null;
+  territoryId: string | null;
+  data: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface SubmissionResult {
+  dice: string;
+  rolls: number[];
+  total: number;
+  territoryId: string;
+  hpBefore: number;
+  hpAfter: number;
+  captured: boolean;
+  previousOwnerTeamId: string | null;
+}
+
+export interface PublicTask {
+  id: string;
+  name: string;
+  category: string | null;
+  damage: string;
+  notes: string | null;
+}
+
+export interface AdminTeam {
+  id: string;
+  name: string;
+  color: string;
+  discordChannelId: string | null;
+}
+
+export interface DiscordStatus {
+  tokenSet: boolean;
+  publicKeySet: boolean;
+  guildId: string | null;
+  interactionsUrl: string;
+  inviteUrl: string;
+  bot: { id: string; username: string } | null;
+  guild: { id: string; name: string } | null;
+  channels: { id: string; name: string; category: string | null }[];
+  error: string | null;
+}
+
+export interface AdminSubmission {
+  id: string;
+  status: "pending" | "approved" | "rejected";
+  source: string;
+  note: string | null;
+  createdAt: string;
+  reviewedAt: string | null;
+  rejectReason: string | null;
+  result: SubmissionResult | null;
+  player: { id: string; name: string; avatar: string | null };
+  team: TeamRef;
+  task: { id: string; name: string; damage: string };
+  territory: { id: string; name: string; currentHp: number; maxHp: number; ownerTeamId: string | null } | null;
+  reviewerName: string | null;
+  screenshotUrl: string | null;
+}
+
+export interface GameSettings {
+  running: boolean;
+  regen: { enabled: boolean; amount: number; everyMinutes: number };
+  points: { perCapture: number; perDamage: number; perTerritoryPerHour: number };
+  capture: { hpAfterCapture: "base" | "max" };
+  discord: { announceChannelId: string | null; reviewChannelId: string | null };
 }
 
 export class ApiError extends Error {
@@ -129,5 +211,6 @@ export const LOGIN_ERRORS: Record<string, string> = {
   cancelled: "Login was cancelled.",
   state: "That login link expired. Please try again.",
   not_member: "You need to be in the NerdyKnights Discord server to log in.",
+  admins_only: "Only admins log in here. Players: use /submit and the other commands in your team's Discord channel.",
   discord: "Discord didn't accept the login. Please try again.",
 };

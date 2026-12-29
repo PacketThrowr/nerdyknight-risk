@@ -1,21 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, ApiError, fetchBoard, type AdminUser, type Team } from "../api";
+import { api, ApiError, type AdminTeam, type AdminUser, type DiscordStatus } from "../api";
 
-// Teams and who's on them. Players appear here after their first login.
+// Admins: teams, their Discord channels, and who's on them. Players join a
+// team by using /submit in its channel; this page can correct that.
 export function Teams() {
-  const [teams, setTeams] = useState<Team[]>([]);
+  const [teams, setTeams] = useState<AdminTeam[]>([]);
   const [users, setUsers] = useState<AdminUser[]>([]);
+  const [discord, setDiscord] = useState<DiscordStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [color, setColor] = useState("#c0392b");
 
   const reload = useCallback(async () => {
-    const [b, u] = await Promise.all([fetchBoard(), api.get<AdminUser[]>("/api/admin/users")]);
-    setTeams(b.teams);
+    const [t, u] = await Promise.all([api.get<AdminTeam[]>("/api/admin/teams"), api.get<AdminUser[]>("/api/admin/users")]);
+    setTeams(t);
     setUsers(u);
   }, []);
   useEffect(() => {
     reload().catch((e) => setError(String(e.message ?? e)));
+    api.get<DiscordStatus>("/api/admin/discord").then(setDiscord, () => {});
   }, [reload]);
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -28,58 +31,91 @@ export function Teams() {
     }
   };
 
-  const setTeam = (u: AdminUser, teamId: string) =>
-    act(() =>
-      teamId ? api.put(`/api/admin/teams/${teamId}/members/${u.id}`) : api.del(`/api/admin/teams/${u.teamId}/members/${u.id}`),
-    );
+  const players = users.filter((u) => !u.isAdmin || u.teamId);
+  const channelName = (id: string | null) => discord?.channels.find((c) => c.id === id)?.name;
 
   return (
     <div className="page">
-      <h1>Teams</h1>
+      <h1>Manage teams</h1>
       {error && <div className="notice">{error}</div>}
-      <div className="grid-2">
-        <div className="panel">
-          <h3>Teams</h3>
-          <ul className="list">
+      {discord && (discord.error || !discord.channels.length) && (
+        <p className="warn">{discord.error ?? "No Discord channels found."} Set the bot up in Settings → Discord to pick team channels.</p>
+      )}
+      <div className="panel">
+        <h3>Teams</h3>
+        <table className="table">
+          <thead>
+            <tr>
+              <th>Colour</th>
+              <th>Team</th>
+              <th>Discord channel</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
             {teams.map((t) => (
-              <li key={t.id}>
-                <input type="color" value={t.color} onChange={(e) => act(() => api.patch(`/api/admin/teams/${t.id}`, { color: e.target.value }))} aria-label={`${t.name} colour`} />
-                <span className="grow">{t.name}</span>
-                <span className="muted">{t.members} players</span>
-                <button
-                  className="btn-icon"
-                  onClick={() => confirm(`Delete team ${t.name}? Its players become teamless and its territories unclaimed.`) && act(() => api.del(`/api/admin/teams/${t.id}`))}
-                  aria-label={`Delete ${t.name}`}
-                >
-                  ×
-                </button>
-              </li>
+              <tr key={t.id}>
+                <td>
+                  <input type="color" value={t.color} onChange={(e) => act(() => api.patch(`/api/admin/teams/${t.id}`, { color: e.target.value }))} aria-label={`${t.name} colour`} />
+                </td>
+                <td>{t.name}</td>
+                <td>
+                  <select
+                    value={t.discordChannelId ?? ""}
+                    onChange={(e) => act(() => api.patch(`/api/admin/teams/${t.id}`, { discordChannelId: e.target.value || null }))}
+                    aria-label={`${t.name} Discord channel`}
+                  >
+                    <option value="">No channel</option>
+                    {t.discordChannelId && !channelName(t.discordChannelId) && <option value={t.discordChannelId}>#{t.discordChannelId}</option>}
+                    {(discord?.channels ?? []).map((c) => (
+                      <option key={c.id} value={c.id} disabled={teams.some((o) => o.id !== t.id && o.discordChannelId === c.id)}>
+                        #{c.name}
+                        {c.category ? ` (${c.category})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td>
+                  <button
+                    className="btn-icon"
+                    onClick={() => confirm(`Delete team ${t.name}? Its players become teamless and its territories unclaimed.`) && act(() => api.del(`/api/admin/teams/${t.id}`))}
+                    aria-label={`Delete ${t.name}`}
+                  >
+                    ×
+                  </button>
+                </td>
+              </tr>
             ))}
-          </ul>
-          <form
-            className="inline-form"
-            onSubmit={(e) => {
-              e.preventDefault();
-              act(async () => {
-                await api.post("/api/admin/teams", { name, color });
-                setName("");
-              });
-            }}
-          >
-            <input type="color" value={color} onChange={(e) => setColor(e.target.value)} aria-label="New team colour" />
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="New team" required maxLength={80} />
-            <button className="btn btn-ghost" type="submit">
-              Add
-            </button>
-          </form>
-        </div>
+          </tbody>
+        </table>
+        <form
+          className="inline-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            act(async () => {
+              await api.post("/api/admin/teams", { name, color });
+              setName("");
+            });
+          }}
+        >
+          <input type="color" value={color} onChange={(e) => setColor(e.target.value)} aria-label="New team colour" />
+          <input value={name} onChange={(e) => setName(e.target.value)} placeholder="New team" required maxLength={80} />
+          <button className="btn btn-ghost" type="submit">
+            Add
+          </button>
+        </form>
+        <p className="hint">The bot only accepts /submit in a team's channel, and posts that team's rolls and results there. Give each team's role access to its channel in Discord.</p>
+      </div>
 
-        <div className="panel">
-          <h3>Players</h3>
-          <p className="hint">Everyone who has logged in with Discord. Choose each player's team.</p>
+      <div className="panel">
+        <h3>Players</h3>
+        <p className="hint">Players appear after their first /submit, on the team whose channel they used. Change a team here only to correct a mistake.</p>
+        {players.length === 0 ? (
+          <p className="muted">Nobody yet.</p>
+        ) : (
           <table className="table">
             <tbody>
-              {users.map((u) => (
+              {players.map((u) => (
                 <tr key={u.id}>
                   <td className="who-cell">
                     {u.avatar && <img className="avatar" src={u.avatar} alt="" />}
@@ -87,7 +123,13 @@ export function Teams() {
                     {u.isAdmin && <span className="badge">Admin</span>}
                   </td>
                   <td>
-                    <select value={u.teamId ?? ""} onChange={(e) => setTeam(u, e.target.value)} aria-label={`${u.name}'s team`}>
+                    <select
+                      value={u.teamId ?? ""}
+                      onChange={(e) =>
+                        act(() => (e.target.value ? api.put(`/api/admin/teams/${e.target.value}/members/${u.id}`) : api.del(`/api/admin/teams/${u.teamId}/members/${u.id}`)))
+                      }
+                      aria-label={`${u.name}'s team`}
+                    >
                       <option value="">No team</option>
                       {teams.map((t) => (
                         <option key={t.id} value={t.id}>
@@ -100,7 +142,7 @@ export function Teams() {
               ))}
             </tbody>
           </table>
-        </div>
+        )}
       </div>
     </div>
   );

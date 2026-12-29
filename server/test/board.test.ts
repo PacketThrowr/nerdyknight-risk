@@ -59,10 +59,10 @@ async function territory(c: Ctx, name: string, poly = square(10, 10), extra: Rec
 test("the board is public and empty before any map", async () => {
   ctx = await setupWithUsers();
   const board = (await ctx.app.inject("/api/board")).json();
-  expect(board).toEqual({ map: null, regions: [], territories: [], links: [], teams: [] });
+  expect(board).toEqual({ map: null, regions: [], territories: [], links: [], teams: [], game: { running: false } });
 });
 
-test("admin endpoints refuse players (403) and visitors (401)", async () => {
+test("admin endpoints refuse non-admins (403) and visitors (401)", async () => {
   ctx = await setupWithUsers();
   for (const [method, url] of [
     ["GET", "/api/admin/maps"],
@@ -71,10 +71,10 @@ test("admin endpoints refuse players (403) and visitors (401)", async () => {
     ["GET", "/api/admin/users"],
     ["DELETE", "/api/admin/links"],
   ] as const) {
-    expect((await ctx.app.inject({ method, url, cookies: ctx.player, payload: {} })).statusCode, `${method} ${url}`).toBe(403);
+    expect((await ctx.app.inject({ method, url, cookies: ctx.nonAdmin, payload: {} })).statusCode, `${method} ${url}`).toBe(403);
     expect((await ctx.app.inject({ method, url, payload: {} })).statusCode, `${method} ${url}`).toBe(401);
   }
-  const up = await upload(ctx.app, ctx.player, await png(300, 300));
+  const up = await upload(ctx.app, ctx.nonAdmin, await png(300, 300));
   expect(up.statusCode).toBe(403);
 });
 
@@ -203,14 +203,15 @@ test("teams: unique names, members move between teams, counts on the board", asy
 
   const users = (await ctx.app.inject({ url: "/api/admin/users", cookies: ctx.admin })).json();
   const player = users.find((u: { username: string }) => u.username === "player");
+  expect(users).toHaveLength(2); // the admin, and the player
   expect(player.teamId).toBeNull();
 
   await ctx.app.inject({ method: "PUT", url: `/api/admin/teams/${red.id}/members/${player.id}`, cookies: ctx.admin });
   await ctx.app.inject({ method: "PUT", url: `/api/admin/teams/${blue.id}/members/${player.id}`, cookies: ctx.admin });
   const teams = (await ctx.app.inject("/api/board")).json().teams;
   expect(teams).toEqual([
-    { id: blue.id, name: "Blue Knights", color: "#2e86de", members: 1 },
-    { id: red.id, name: "Red Knights", color: "#c0392b", members: 0 },
+    { id: blue.id, name: "Blue Knights", color: "#2e86de", members: 1, points: 0, held: 0 },
+    { id: red.id, name: "Red Knights", color: "#c0392b", members: 0, points: 0, held: 0 },
   ]);
 
   await ctx.app.inject({ method: "DELETE", url: `/api/admin/teams/${blue.id}/members/${player.id}`, cookies: ctx.admin });

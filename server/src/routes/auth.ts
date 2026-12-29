@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
+import { eq } from "drizzle-orm";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
-import { users } from "../db/schema.js";
+import { sessions, users } from "../db/schema.js";
 import { authorizeUrl, avatarUrl, DiscordClient, DiscordError } from "../auth/discord.js";
 import { createSession, deleteSession, newToken, SESSION_COOKIE } from "../auth/session.js";
 
@@ -54,6 +55,13 @@ export async function authRoutes(app: FastifyInstance, { config, db, discord }: 
       const isAdmin =
         config.ADMIN_DISCORD_IDS.includes(profile.id) ||
         (!!config.DISCORD_ADMIN_ROLE_ID && roles.includes(config.DISCORD_ADMIN_ROLE_ID));
+      // The site is for admins only; players use their team's Discord channel.
+      // A former admin who logs in again loses admin, and gets no session.
+      if (!isAdmin) {
+        const [former] = await db.update(users).set({ isAdmin: false }).where(eq(users.discordId, profile.id)).returning({ id: users.id });
+        if (former) await db.delete(sessions).where(eq(sessions.userId, former.id));
+        return fail("admins_only");
+      }
 
       const values = {
         discordId: profile.id,

@@ -14,6 +14,13 @@ import { healthRoutes } from "./routes/health.js";
 import { authRoutes } from "./routes/auth.js";
 import { boardRoutes } from "./routes/board.js";
 import { adminRoutes, MapJobs } from "./routes/admin.js";
+import { adminGameRoutes } from "./routes/admin-game.js";
+import { gameRoutes } from "./routes/game.js";
+import { LiveBus } from "./game/bus.js";
+import { DiscordBot } from "./discord/rest.js";
+import { discordRoutes } from "./discord/interactions.js";
+import { startNotifier } from "./discord/notifier.js";
+import { adminDiscordRoutes } from "./routes/admin-discord.js";
 
 declare module "fastify" {
   interface FastifyRequest {
@@ -28,9 +35,12 @@ export interface AppDeps {
   fetchImpl?: FetchLike;
   logger?: boolean;
   jobs?: MapJobs;
+  bus?: LiveBus;
+  // Dice randomness; tests pass a fixed one.
+  rng?: () => number;
 }
 
-export async function buildApp({ config, db, sql, fetchImpl, logger = true, jobs = new MapJobs() }: AppDeps): Promise<FastifyInstance> {
+export async function buildApp({ config, db, sql, fetchImpl, logger = true, jobs = new MapJobs(), bus = new LiveBus(), rng }: AppDeps): Promise<FastifyInstance> {
   const app = Fastify({ logger, trustProxy: true, bodyLimit: 2 * 1024 * 1024 });
   await app.register(cookie);
   await app.register(multipart, { limits: { fileSize: 200 * 1024 * 1024, files: 1, fields: 5 } });
@@ -45,7 +55,16 @@ export async function buildApp({ config, db, sql, fetchImpl, logger = true, jobs
   await app.register(healthRoutes, { sql });
   await app.register(authRoutes, { config, db, discord });
   await app.register(boardRoutes, { db });
+  await app.register(gameRoutes, { config, db, bus });
   await app.register(adminRoutes, { config, db, jobs });
+  await app.register(adminGameRoutes, { db, bus, rng });
+
+  // Discord: slash commands arrive over HTTPS; the bot posts results back.
+  const bot = new DiscordBot(config.DISCORD_BOT_TOKEN, config.DISCORD_CLIENT_ID, fetchImpl);
+  await app.register(discordRoutes, { config, db, bus, bot });
+  await app.register(adminDiscordRoutes, { config, bot });
+  const stopNotifier = startNotifier({ db, bus, bot, config, log: app.log });
+  app.addHook("onClose", async () => stopNotifier());
 
   // Map tiles. A map's id changes with every upload, so they never go stale.
   await app.register(fastifyStatic, {

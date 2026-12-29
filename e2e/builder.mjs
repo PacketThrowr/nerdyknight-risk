@@ -17,7 +17,7 @@ page.on("pageerror", (e) => errors.push(String(e)));
 // 1. Visitor: public map with tiles, and a login button.
 await page.goto(BASE + "/");
 await page.waitForSelector(".leaflet-tile-loaded", { timeout: 15000 });
-log("visitor: tiles loaded =", await page.locator(".leaflet-tile-loaded").count(), "| login button:", await page.locator("text=Log in with Discord").count());
+log("visitor: tiles loaded =", await page.locator(".leaflet-tile-loaded").count(), "| admin login button:", await page.locator("text=Admin login").count(), "| public nav:", await page.locator(".nav a").allInnerTexts());
 
 // 2. Admin: builder.
 await ctx.addCookies([{ name: "nkr_session", value: "e2e-admin-token-0123456789abcdef", url: BASE }]);
@@ -75,7 +75,7 @@ log("selected panel neighbours:", await page.locator(".chips li").allInnerTexts(
 await page.screenshot({ path: `${OUT}/builder.png` });
 
 // 3. Teams: add one, put the player on it.
-await page.goto(BASE + "/#/teams");
+await page.goto(BASE + "/#/manage-teams");
 await page.fill('input[placeholder="New team"]', "Red Knights");
 await page.click('form.inline-form button:has-text("Add")');
 await page.waitForSelector("text=Red Knights");
@@ -85,7 +85,7 @@ log("team members:", (await api("/api/board")).teams.map((t) => `${t.name}:${t.m
 await page.screenshot({ path: `${OUT}/teams.png` });
 
 // 4. Tasks: a good one and a bad one.
-await page.goto(BASE + "/#/tasks");
+await page.goto(BASE + "/#/manage-tasks");
 await page.fill('input[placeholder^="Task"]', "Abyssal whip drop");
 await page.fill('input[placeholder="Category"]', "Slayer");
 await page.fill('input[placeholder="Damage"]', " 2D6 + 1 ");
