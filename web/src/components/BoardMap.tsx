@@ -174,6 +174,10 @@ export function BoardMap(props: BoardMapProps) {
       const threat = threats.has(t.id);
       const dim = lit ? !lit.has(t.id) && !threat && !selected : false;
       const color = fillFor(t, board);
+      // While drawing a region (or reshaping another), existing regions let
+      // clicks through to the map, so corners can go on their borders.
+      // (Snapping to their corners and edges still works.)
+      const passive = !!props.drawing || (!!props.editingId && t.id !== props.editingId);
       const poly = L.polygon(
         t.polygon.map((p) => toLatLng(map, p)),
         {
@@ -184,9 +188,10 @@ export function BoardMap(props: BoardMapProps) {
           fillOpacity: dim ? Math.min(0.08, opacity * 0.2) : t.ownerTeamId ? opacity : opacity * 0.65,
           opacity: dim ? 0.4 : 1,
           bubblingMouseEvents: false,
+          interactive: !passive,
         },
       );
-      poly.bindTooltip(
+      if (!passive) poly.bindTooltip(
         `<strong>${escapeHtml(t.name)}</strong><br>${t.currentHp}/${t.maxHp} HP` +
           (t.ownerTeamId ? `<br>${escapeHtml(board.teams.find((x) => x.id === t.ownerTeamId)?.name ?? "")}` : ""),
         { sticky: true, direction: "top" },
@@ -235,7 +240,7 @@ export function BoardMap(props: BoardMapProps) {
       if (focus) continue;
       L.polyline([ca, cb], { color: "#f5d76e", weight: 2, opacity: 0.8, dashArray: "6 6", interactive: false }).addTo(lines.current);
     }
-  }, [board, props.selectedId, props.linkFrom, props.highlightIds, props.threatIds, props.fillOpacity]);
+  }, [board, props.selectedId, props.linkFrom, props.highlightIds, props.threatIds, props.fillOpacity, props.drawing, props.editingId]);
 
   // Zoom to a newly selected region, once the side panel has made room.
   useEffect(() => {

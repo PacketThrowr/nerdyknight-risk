@@ -284,3 +284,6 @@ code { background: #222733; padding: 1px 5px; border-radius: 4px; }
 .info-tip-text { display: none; position: absolute; left: 50%; bottom: calc(100% + 6px); transform: translateX(-50%); z-index: 50; width: max-content; max-width: 260px; padding: 6px 9px; border-radius: 6px; background: #1d2129; border: 1px solid var(--border); color: #e6e8ee; font: 400 12px/1.4 inherit; font-style: normal; white-space: normal; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5); }
 .info-tip:hover .info-tip-text, .info-tip.open .info-tip-text { display: block; }
 .table input[aria-label$=" note"] { min-width: 240px; width: 100%; }
+
+/* Clicking a region must not draw the browser's focus box around it. */
+.leaflet-interactive:focus { outline: none; }

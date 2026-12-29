@@ -101,6 +101,42 @@ const theirs = board.territories.find((t) => t.name === other.name).polygon;
 log("corner snapped onto the neighbour's corner:", mine.some(([x, y]) => theirs.some(([a, b]) => a === x && b === y)));
 await page.screenshot({ path: `${OUT}/builder-reshaped.png` });
 
+// Draw a region right against an existing one: two corners on its border.
+// Clicks there must place corners, not hit the existing region.
+{
+  const names2 = board.territories.map((t) => t.name);
+  const lr = await page.locator("path.leaflet-interactive").nth(names2.indexOf("Lumbridge")).evaluate((e) => { const r = e.getBoundingClientRect(); return { l: r.left, t: r.top, r: r.right, b: r.bottom }; });
+  await page.click('button:has-text("Draw territory")');
+  const x0 = lr.r - 1, x1 = lr.r + 90, y0 = lr.t + (lr.b - lr.t) * 0.3, y1 = lr.b - 6;
+  const pts = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+  for (const [x, y] of pts) { await page.mouse.move(x, y, { steps: 8 }); await page.waitForTimeout(60); await page.mouse.click(x, y); await page.waitForTimeout(150); }
+  const placed = await page.locator(".marker-icon:not(.cursor-marker):not(.marker-icon-middle)").count();
+  log("corners placed against the neighbour:", placed, "of 4");
+  await page.screenshot({ path: `${OUT}/builder-draw-edge.png` });
+  if (placed >= 3) {
+    await page.locator(".marker-icon:not(.cursor-marker)").first().click();
+    await page.waitForSelector("text=New territory", { timeout: 5000 });
+    await page.fill(".panel input[required][maxlength='80']", "Edge test");
+    await page.click('button:has-text("Add territory")');
+    await page.waitForSelector('.panel h3:has-text("Edge test")');
+    const b2 = await api("/api/board");
+    const edge = b2.territories.find((t) => t.name === "Edge test");
+    log("drawn against the neighbour:", edge ? `${edge.polygon.length} corners` : "missing");
+    if (edge) {
+      const lum = b2.territories.find((t) => t.name === "Lumbridge").polygon;
+      const onBorder = edge.polygon.filter(([x, y]) => lum.some(([a, b], i) => {
+        const [c, d] = lum[(i + 1) % lum.length];
+        const len = Math.hypot(c - a, d - b) || 1;
+        return Math.abs((c - a) * (b - y) - (a - x) * (d - b)) / len < 1.5 && x >= Math.min(a, c) - 1.5 && x <= Math.max(a, c) + 1.5 && y >= Math.min(b, d) - 1.5 && y <= Math.max(b, d) + 1.5;
+      })).length;
+      log("corners lined up on the neighbour's border:", onBorder);
+    }
+    if (edge) await api(`/api/admin/territories/${edge.id}`, { method: "DELETE" });
+  }
+  await page.keyboard.press("Escape");
+  await page.click('button:has-text("Select")');
+}
+
 // 3. Teams: create one with a god (no bot here, so the channel can't be made:
 // the team is still created and the page says why), put the player on it.
 await page.goto(BASE + "/#/manage-teams");
