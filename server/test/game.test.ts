@@ -391,6 +391,33 @@ test("a region with no items of its own isn't needed by the gods: not dealt, not
   expect((await w.inj("PATCH", `/api/admin/territories/${E.id}/state`, { ownerTeamId: w.red.id })).statusCode).toBe(200);
 });
 
+test("a region with 0 HP has no health: out of play even with items, and held regions can't be set to 0", async () => {
+  ctx = await setupWithUsers();
+  const w = await world(ctx);
+  // Base 0 only goes with max 0; omitting max with base 0 means no health.
+  expect((await w.inj("POST", "/api/admin/territories", { name: "Bad", polygon: sq(10, 300), baseHp: 0, maxHp: 15 })).statusCode).toBe(400);
+  const E = (await w.inj("POST", "/api/admin/territories", { name: "E", polygon: sq(10, 300), baseHp: 0, discordChannelId: "510000000000000005" })).json();
+  expect(E).toMatchObject({ baseHp: 0, maxHp: 0, currentHp: 0 });
+  await w.inj("POST", "/api/admin/links", { aId: w.T.A!.id, bId: E.id });
+  ctx.discord.channels.push({ id: "510000000000000005", name: "e", type: 0, parent_id: null, position: 0 });
+  const eGroup = (await w.inj("POST", "/api/admin/task-groups", { name: "E drops", territoryId: E.id })).json();
+  await w.inj("POST", "/api/admin/tasks", { name: "Egg", damage: "1", groupId: eGroup.id });
+  // Items, but no health: still not needed.
+  const given = await w.inj("PATCH", `/api/admin/territories/${E.id}/state`, { ownerTeamId: w.red.id });
+  expect(given.statusCode).toBe(400);
+  expect(given.json().error).toMatch(/The gods have no need of E: it has no health.*Give it health in the Builder first/);
+  await start(ctx);
+  expect((await cmd(ctx, "targets", OTHER_CH, w.redRole)).data.content).not.toMatch(/\*\*E\*\*/);
+  expect((await cmd(ctx, "submit", "510000000000000005", w.redRole)).data.content).toBe("⚜️ The gods have no need of E: it has no health, so no team can hold or attack it.");
+  // A held region can't lose its health; an unheld one can, and its HP follows.
+  expect((await w.inj("PATCH", `/api/admin/territories/${w.T.A!.id}`, { baseHp: 0, maxHp: 0 })).statusCode).toBe(400);
+  expect((await w.inj("PATCH", `/api/admin/territories/${w.T.B!.id}`, { baseHp: 0, maxHp: 0 })).json()).toMatchObject({ baseHp: 0, maxHp: 0, currentHp: 0 });
+  expect((await cmd(ctx, "targets", OTHER_CH, w.redRole)).data.content).not.toMatch(/\*\*B\*\*/);
+  // Health back: in play again.
+  await w.inj("PATCH", `/api/admin/territories/${E.id}`, { baseHp: 5, maxHp: 8 });
+  expect((await w.inj("PATCH", `/api/admin/territories/${E.id}/state`, { ownerTeamId: w.red.id })).statusCode).toBe(200);
+});
+
 test("a configured staff role replaces the name rule", async () => {
   ctx = await setupWithUsers();
   const w = await world(ctx);

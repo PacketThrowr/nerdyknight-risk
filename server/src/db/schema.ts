@@ -121,7 +121,7 @@ export const territories = pgTable(
   },
   (t) => [
     index("territories_map_idx").on(t.mapId),
-    check("territories_hp_valid", sql`${t.baseHp} > 0 and ${t.maxHp} >= ${t.baseHp} and ${t.currentHp} >= 0`),
+    check("territories_hp_valid", sql`${t.baseHp} >= 0 and ${t.maxHp} >= ${t.baseHp} and (${t.baseHp} > 0 or ${t.maxHp} = 0) and ${t.currentHp} >= 0`),
   ],
 );
 

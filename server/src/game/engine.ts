@@ -59,9 +59,11 @@ export async function heldCount(db: DbOrTx, teamId: string) {
 // A region is in play only if at least one active item belongs to it.
 // Regions with none are "not needed by the gods": nobody can be dealt them,
 // be given them, or attack them.
+// In play: it has health (max HP above 0) and at least one active item of its own.
 const IN_PLAY = (t: string) =>
-  sql.raw(`exists (select 1 from tasks k join task_groups g on g.id = k.group_id where g.territory_id = ${t}.id and k.is_active)`);
-export const NOT_NEEDED = (name: string) => `The gods have no need of ${name}: no items belong to it, so no team can hold or attack it.`;
+  sql.raw(`(${t}.max_hp > 0 and exists (select 1 from tasks k join task_groups g on g.id = k.group_id where g.territory_id = ${t}.id and k.is_active))`);
+export const NOT_NEEDED = (t: { name: string; maxHp: number }) =>
+  `The gods have no need of ${t.name}: ${t.maxHp === 0 ? "it has no health" : "no items belong to it"}, so no team can hold or attack it.`;
 
 export async function inPlayIds(db: DbOrTx, territoryIds: string[]): Promise<Set<string>> {
   if (!territoryIds.length) return new Set();
@@ -110,14 +112,14 @@ export async function validTargetIds(db: DbOrTx, teamId: string, taskId?: string
 }
 
 // Why a team can't use a task on a region, in words (null = it can).
-export async function targetProblem(db: DbOrTx, teamId: string, taskId: string, target: { id: string; name: string; ownerTeamId: string | null }) {
+export async function targetProblem(db: DbOrTx, teamId: string, taskId: string, target: { id: string; name: string; maxHp: number; ownerTeamId: string | null }) {
   const home = await taskTerritory(db, taskId);
   if (target.ownerTeamId === teamId) {
     if (!home || home.id !== target.id) return `${target.name} already belongs to your team. Only ${target.name}'s own items heal it.`;
     return null;
   }
   if (home && home.id !== target.id) return `That item belongs to ${home.name}, so it only counts there.`;
-  if (!(await inPlayIds(db, [target.id])).has(target.id)) return NOT_NEEDED(target.name);
+  if (!(await inPlayIds(db, [target.id])).has(target.id)) return NOT_NEEDED(target);
   if (!(await validTargetIds(db, teamId, taskId)).includes(target.id)) return `${target.name} isn't next to any region your team holds.`;
   return null;
 }
@@ -379,7 +381,7 @@ export async function adminSetTerritory(
       if (opts.ownerTeamId) {
         const [team] = await tx.select().from(teams).where(eq(teams.id, opts.ownerTeamId));
         if (!team) throw new GameError("No such team.", 400);
-        if (!(await inPlayIds(tx, [t.id])).has(t.id)) throw new GameError(`${NOT_NEEDED(t.name)} Give it items in Manage tasks first.`, 400);
+        if (!(await inPlayIds(tx, [t.id])).has(t.id)) throw new GameError(`${NOT_NEEDED(t)} ${t.maxHp === 0 ? "Give it health in the Builder first." : "Give it items in Manage tasks first."}`, 400);
         teamName = team.name;
       }
       set.ownerTeamId = opts.ownerTeamId;

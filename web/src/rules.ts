@@ -17,7 +17,8 @@ export function neighbours(board: Board, id: string): string[] {
 
 // A region is in play only if items of its own exist; the rest are "not
 // needed by the gods": nobody holds or attacks them.
-export const inPlay = (tasks: PublicTask[], t: Territory) => tasks.some((k) => k.territory?.id === t.id);
+// In play: it has health (max HP above 0) and items of its own.
+export const inPlay = (tasks: PublicTask[], t: Territory) => t.maxHp > 0 && tasks.some((k) => k.territory?.id === t.id);
 
 // Teams that hold nothing: they may attack any region.
 export const landless = (board: Board) => board.teams.filter((x) => !board.territories.some((t) => t.ownerTeamId === x.id));

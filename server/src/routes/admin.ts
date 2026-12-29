@@ -20,7 +20,8 @@ import { requireAdmin } from "./guards.js";
 const uuid = z.string().uuid();
 const color = z.string().regex(/^#[0-9a-fA-F]{6}$/, "a colour like #3a7bd5");
 const name = z.string().trim().min(1).max(80);
-const hp = z.number().int().min(1).max(10_000);
+// 0 = no health: the region stays out of play (base and max both 0).
+const hp = z.number().int().min(0).max(10_000);
 
 const regionBody = z.object({ name, color: color.optional() });
 const territoryBody = z.object({
@@ -192,10 +193,11 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
   });
 
   // ----------------------------------------------------------- territories
+  const defaultMax = (baseHp: number) => (baseHp === 0 ? 0 : Math.max(15, baseHp));
   async function checkTerritory(
     body: { polygon?: [number, number][]; regionId?: string | null; baseHp?: number; maxHp?: number },
     map: typeof maps.$inferSelect,
-    current: { baseHp: number; maxHp: number } | null,
+    current: { baseHp: number; maxHp: number; ownerTeamId: string | null } | null,
     reply: FastifyReply,
   ): Promise<boolean> {
     if (body.polygon && body.polygon.some(([x, y]) => x < 0 || y < 0 || x > map.width || y > map.height)) {
@@ -210,9 +212,17 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
       }
     }
     const baseHp = body.baseHp ?? current?.baseHp ?? 10;
-    const maxHp = body.maxHp ?? current?.maxHp ?? Math.max(15, baseHp);
+    const maxHp = body.maxHp ?? current?.maxHp ?? defaultMax(baseHp);
     if (maxHp < baseHp) {
       bad(reply, "maxHp: must be at least baseHp");
+      return false;
+    }
+    if (baseHp === 0 && maxHp > 0) {
+      bad(reply, "baseHp: 0 is only for a region with no health (max HP 0 too)");
+      return false;
+    }
+    if (maxHp === 0 && current?.ownerTeamId) {
+      bad(reply, "maxHp: a held region needs health; take it from its team first");
       return false;
     }
     return true;
@@ -224,7 +234,7 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
     const map = await requireActiveMap(reply);
     if (!map || !(await checkTerritory(body, map, null, reply))) return;
     const baseHp = body.baseHp ?? 10;
-    const maxHp = body.maxHp ?? Math.max(15, baseHp);
+    const maxHp = body.maxHp ?? defaultMax(baseHp);
     if (body.discordChannelId && (await channelTaken(body.discordChannelId, null))) return bad(reply, channelTakenMsg, 409);
     const [row] = await db
       .insert(territories)
@@ -245,6 +255,8 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
     if (body.polygon) set.polygon = body.polygon.map(([x, y]) => [Math.round(x), Math.round(y)] as [number, number]);
     // Unowned territories sit at base HP; editing base HP resets them.
     if (body.baseHp !== undefined && !current.ownerTeamId) set.currentHp = body.baseHp;
+    // Never more HP than it can hold (0 for a region with no health).
+    if (body.maxHp !== undefined && (set.currentHp ?? current.currentHp) > body.maxHp) set.currentHp = body.maxHp;
     if (body.discordChannelId && (await channelTaken(body.discordChannelId, current.id))) return bad(reply, channelTakenMsg, 409);
     const [row] = await db.update(territories).set(set).where(eq(territories.id, current.id)).returning();
     // Its channel follows at the next push: its name, its continent's category, who sees it.

@@ -145,7 +145,7 @@ export async function discordRoutes(
     const t = await territoryForChannel(db, i.channel_id);
     if (!t) return ephemeral("Use /submit in a region's channel (under “NerdyKnights Risk — Regions”).");
     if (!(await getSettings(db)).running) return ephemeral("The game is paused, so claims are closed.");
-    if (!(await inPlayIds(db, [t.id])).has(t.id)) return ephemeral(`⚜️ ${NOT_NEEDED(t.name)}`);
+    if (!(await inPlayIds(db, [t.id])).has(t.id)) return ephemeral(`⚜️ ${NOT_NEEDED(t)}`);
     const { own, items } = await itemsFor(team.id, t);
     if (!own) {
       const reachable = (await validTargetIds(db, team.id)).includes(t.id);

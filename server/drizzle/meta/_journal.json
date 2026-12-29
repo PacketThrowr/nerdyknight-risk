@@ -85,6 +85,13 @@
       "when": 1798565444958,
       "tag": "0011_region_push_state",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798583332792,
+      "tag": "0012_territory_no_health",
+      "breakpoints": true
     }
   ]
 }

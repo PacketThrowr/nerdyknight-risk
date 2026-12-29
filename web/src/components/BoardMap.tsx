@@ -192,7 +192,7 @@ export function BoardMap(props: BoardMapProps) {
         },
       );
       if (!passive) poly.bindTooltip(
-        `<strong>${escapeHtml(t.name)}</strong><br>${t.currentHp}/${t.maxHp} HP` +
+        `<strong>${escapeHtml(t.name)}</strong>` + (t.maxHp > 0 ? `<br>${t.currentHp}/${t.maxHp} HP` : "") +
           (t.ownerTeamId ? `<br>${escapeHtml(board.teams.find((x) => x.id === t.ownerTeamId)?.name ?? "")}` : ""),
         { sticky: true, direction: "top" },
       );
@@ -220,7 +220,8 @@ export function BoardMap(props: BoardMapProps) {
           html:
             `<div class="terr-label-box" style="--team:${owner?.color ?? "#8a8f9c"}">` +
             (img ? `<img src="${img}" alt="">` : "") +
-            `<span class="terr-hp">${t.currentHp}/${t.maxHp}</span>` +
+            // A region with no health (max HP 0) shows none.
+            (t.maxHp > 0 ? `<span class="terr-hp">${t.currentHp}/${t.maxHp}</span>` : "") +
             `</div>`,
         }),
       }).addTo(labels.current);

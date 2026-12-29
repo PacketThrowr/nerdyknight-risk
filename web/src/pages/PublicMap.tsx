@@ -143,6 +143,7 @@ export function PublicMap({ isAdmin }: { isAdmin: boolean }) {
 }
 
 function HpBar({ t }: { t: Territory }) {
+  if (t.maxHp === 0) return null;
   const pct = Math.round((t.currentHp / Math.max(1, t.maxHp)) * 100);
   return (
     <span className="hp" title={`${t.currentHp}/${t.maxHp} HP`}>
@@ -242,7 +243,7 @@ function TerritoryPanel(props: {
         <div className="gods-note">
           <div className="gods-note-title">⚜️ Not needed by the gods</div>
           <p>
-            The gods have no need of <strong>{t.name}</strong>. No items belong to it, so no team can hold it, attack it or be dealt it. Its lands lie quiet while
+            The gods have no need of <strong>{t.name}</strong>. {t.maxHp === 0 ? "It has no health" : "No items belong to it"}, so no team can hold it, attack it or be dealt it. Its lands lie quiet while
             the war is fought elsewhere.
           </p>
         </div>

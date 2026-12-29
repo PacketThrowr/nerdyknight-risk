@@ -254,14 +254,22 @@ function TerritoryFieldsForm({
       <div className="row">
         <label>
           Base HP
-          <input type="number" min={1} max={10000} value={f.baseHp} onChange={(e) => setF({ ...f, baseHp: Number(e.target.value) })} required />
+          <input type="number" min={0} max={10000} value={f.baseHp} onChange={(e) => setF({ ...f, baseHp: Number(e.target.value) })} required />
         </label>
         <label>
           Max HP
-          <input type="number" min={1} max={10000} value={f.maxHp} onChange={(e) => setF({ ...f, maxHp: Number(e.target.value) })} required />
+          <input
+            type="number"
+            min={0}
+            max={10000}
+            value={f.maxHp}
+            // Max 0 means no health at all: base goes to 0 with it.
+            onChange={(e) => setF({ ...f, maxHp: Number(e.target.value), ...(Number(e.target.value) === 0 ? { baseHp: 0 } : {}) })}
+            required
+          />
         </label>
       </div>
-      <p className="hint">Base HP: what it starts with, and what an attacker must deal to take it. Max HP: the most it can regenerate to once held.</p>
+      <p className="hint">Base HP: what it starts with, and what an attacker must deal to take it. Max HP: the most it can regenerate to once held. Set both to <strong>0</strong> for a region with no health: it shows no HP and stays out of play (not needed by the gods).</p>
       <div className="actions">
         <button className="btn btn-primary" type="submit">
           {submitLabel}
@@ -305,7 +313,7 @@ function TerritoryPanel(props: {
     <div className="panel">
       <h3>{t.name}</h3>
       <p className="muted">
-        {t.currentHp}/{t.maxHp} HP · {owner ? `held by ${owner.name}` : "unclaimed"}
+        {t.maxHp === 0 ? "No health (not in play)" : `${t.currentHp}/${t.maxHp} HP`} · {owner ? `held by ${owner.name}` : "unclaimed"}
       </p>
       <TerritoryFieldsForm board={props.board} initial={{ name: t.name, regionId: t.regionId, baseHp: t.baseHp, maxHp: t.maxHp }} submitLabel="Save" onSubmit={props.onSave}>
         {props.editing ? (

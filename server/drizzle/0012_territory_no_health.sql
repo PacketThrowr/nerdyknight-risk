@@ -1,0 +1,2 @@
+ALTER TABLE "territories" DROP CONSTRAINT "territories_hp_valid";--> statement-breakpoint
+ALTER TABLE "territories" ADD CONSTRAINT "territories_hp_valid" CHECK ("territories"."base_hp" >= 0 and "territories"."max_hp" >= "territories"."base_hp" and ("territories"."base_hp" > 0 or "territories"."max_hp" = 0) and "territories"."current_hp" >= 0);
