@@ -1,13 +1,13 @@
-import { and, eq, isNotNull, lt, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, lt, sql } from "drizzle-orm";
 import type { Db } from "../db/client.js";
-import { events, maps, points, submissions, taskGroups, tasks, teams, territories, territoryLinks, users, type SubmissionResult } from "../db/schema.js";
+import { events, maps, points, submissions, taskGroupTerritories, tasks, teams, territories, territoryLinks, users, type SubmissionResult } from "../db/schema.js";
 import { formatDice, parseDice, roll } from "./dice.js";
 import { dealRegions, DealError, largestGroup } from "./deal.js";
 import { getClock, getSettings, putClock, putSettings, type GameSettings } from "./settings.js";
 import type { LiveBus } from "./bus.js";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
-type DbOrTx = Db | Tx;
+export type DbOrTx = Db | Tx;
 
 export class GameError extends Error {
   constructor(message: string, readonly status = 409) {
@@ -30,15 +30,23 @@ export function publish(bus: LiveBus | undefined, written: (typeof events.$infer
 
 // ------------------------------------------------------------------ targets
 
-// The map region (territory) a task's items belong to, or null (anywhere).
-export async function taskTerritory(db: DbOrTx, taskId: string): Promise<{ id: string; name: string } | null> {
-  const [row] = await db
+// The map regions (territories) a task's items belong to, through its group;
+// none means anywhere.
+export async function taskTerritories(db: DbOrTx, taskId: string): Promise<{ id: string; name: string }[]> {
+  return db
     .select({ id: territories.id, name: territories.name })
     .from(tasks)
-    .innerJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
-    .innerJoin(territories, eq(territories.id, taskGroups.territoryId))
-    .where(eq(tasks.id, taskId));
-  return row ?? null;
+    .innerJoin(taskGroupTerritories, eq(taskGroupTerritories.groupId, tasks.groupId))
+    .innerJoin(territories, eq(territories.id, taskGroupTerritories.territoryId))
+    .where(eq(tasks.id, taskId))
+    .orderBy(asc(territories.name));
+}
+
+// "A", "A or B", "A, B or C", "A, B, C or 4 more".
+export function regionList(names: string[]) {
+  if (names.length <= 1) return names[0] ?? "";
+  if (names.length > 4) return `${names.slice(0, 3).join(", ")} or ${names.length - 3} more`;
+  return `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`;
 }
 
 // How many territories a team holds on the active map.
@@ -61,7 +69,7 @@ export async function heldCount(db: DbOrTx, teamId: string) {
 // be given them, or attack them.
 // In play: it has health (max HP above 0) and at least one active item of its own.
 const IN_PLAY = (t: string) =>
-  sql.raw(`(${t}.max_hp > 0 and exists (select 1 from tasks k join task_groups g on g.id = k.group_id where g.territory_id = ${t}.id and k.is_active))`);
+  sql.raw(`(${t}.max_hp > 0 and exists (select 1 from tasks k join task_group_territories gt on gt.group_id = k.group_id where gt.territory_id = ${t}.id and k.is_active))`);
 export const NOT_NEEDED = (t: { name: string; maxHp: number }) =>
   `The gods have no need of ${t.name}: ${t.maxHp === 0 ? "it has no health" : "no items belong to it"}, so no team can hold or attack it.`;
 
@@ -74,7 +82,9 @@ export async function inPlayIds(db: DbOrTx, territoryIds: string[]): Promise<Set
 }
 
 export async function targetsFor(db: DbOrTx, teamId: string, taskId?: string): Promise<{ attack: string[]; heal: string[] }> {
-  const home = taskId ? await taskTerritory(db, taskId) : null;
+  const homes = taskId ? (await taskTerritories(db, taskId)).map((h) => h.id) : [];
+  // A region's items count only in their regions.
+  const onlyHomes = homes.length ? sql`and t.id in (${sql.join(homes.map((id) => sql`${id}`), sql`, `)})` : sql``;
   const anywhere = (await heldCount(db, teamId)) === 0;
   const attack = anywhere
     ? await db.execute<{ id: string }>(sql`
@@ -82,7 +92,7 @@ export async function targetsFor(db: DbOrTx, teamId: string, taskId?: string): P
         join ${maps} m on m.id = t.map_id and m.is_active
         where t.owner_team_id is distinct from ${teamId}
           and ${IN_PLAY("t")}
-          ${home ? sql`and t.id = ${home.id}` : sql``}
+          ${onlyHomes}
       `)
     : await db.execute<{ id: string }>(sql`
         select distinct t.id
@@ -93,13 +103,13 @@ export async function targetsFor(db: DbOrTx, teamId: string, taskId?: string): P
         where mine.owner_team_id = ${teamId}
           and t.owner_team_id is distinct from ${teamId}
           and ${IN_PLAY("t")}
-          ${home ? sql`and t.id = ${home.id}` : sql``}
+          ${onlyHomes}
       `);
-  const heal = home
+  const heal = homes.length
     ? await db.execute<{ id: string }>(sql`
         select t.id from ${territories} t
         join ${maps} m on m.id = t.map_id and m.is_active
-        where t.owner_team_id = ${teamId} and t.id = ${home.id}
+        where t.owner_team_id = ${teamId} ${onlyHomes}
       `)
     : [];
   return { attack: attack.map((r) => r.id), heal: heal.map((r) => r.id) };
@@ -113,12 +123,13 @@ export async function validTargetIds(db: DbOrTx, teamId: string, taskId?: string
 
 // Why a team can't use a task on a region, in words (null = it can).
 export async function targetProblem(db: DbOrTx, teamId: string, taskId: string, target: { id: string; name: string; maxHp: number; ownerTeamId: string | null }) {
-  const home = await taskTerritory(db, taskId);
+  const homes = await taskTerritories(db, taskId);
+  const isHome = homes.some((h) => h.id === target.id);
   if (target.ownerTeamId === teamId) {
-    if (!home || home.id !== target.id) return `${target.name} already belongs to your team. Only ${target.name}'s own items heal it.`;
+    if (!isHome) return `${target.name} already belongs to your team. Only ${target.name}'s own items heal it.`;
     return null;
   }
-  if (home && home.id !== target.id) return `That item belongs to ${home.name}, so it only counts there.`;
+  if (homes.length && !isHome) return `That item belongs to ${regionList(homes.map((h) => h.name))}, so it only counts there.`;
   if (!(await inPlayIds(db, [target.id])).has(target.id)) return NOT_NEEDED(target);
   if (!(await validTargetIds(db, teamId, taskId)).includes(target.id)) return `${target.name} isn't next to any region your team holds.`;
   return null;

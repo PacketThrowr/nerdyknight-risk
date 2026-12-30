@@ -164,9 +164,17 @@ await page.screenshot({ path: `${OUT}/teams.png` });
 // 4. Items: a group belonging to the Lumbridge map region, an item in it, and a bad one.
 await page.goto(BASE + "/#/manage-tasks");
 await page.fill('input[placeholder^="New group"]', "Slayer");
-await page.selectOption('select[aria-label="New group region"]', { label: "Lumbridge" });
+await page.selectOption('select[aria-label="New group: add region"]', { label: "Lumbridge" });
 await page.click('button:has-text("Add group")');
 await page.waitForSelector('input[aria-label="Slayer name"]');
+// A group can belong to several regions: add a second one, then take it off again.
+const second = await page.$$eval('select[aria-label="Slayer: add region"] option', (os) => os.map((o) => o.textContent).filter((t) => t && !t.startsWith("+"))[0]);
+await page.selectOption('select[aria-label="Slayer: add region"]', { label: second });
+await page.waitForSelector(`button[aria-label="Remove ${second} from Slayer"]`);
+log("two regions:", (await api("/api/admin/task-groups")).map((g) => `${g.name}→${g.territories.map((t) => t.name).join("+")}`));
+await page.screenshot({ path: `${OUT}/tasks-two-regions.png` });
+await page.click(`button[aria-label="Remove ${second} from Slayer"]`);
+await page.waitForSelector(`button[aria-label="Remove ${second} from Slayer"]`, { state: "detached" });
 await page.fill('input[placeholder^="Task"]', "Abyssal whip drop");
 await page.selectOption('select[aria-label="Group"]', { label: "Slayer" });
 await page.fill('input[placeholder="Damage"]', " 2D6 + 1 ");
@@ -178,7 +186,7 @@ await page.fill('input[placeholder="Damage"]', "lots");
 await page.click('button:has-text("Add task")');
 await page.waitForSelector(".notice", { timeout: 5000 });
 log("task error shown:", await page.locator(".notice").innerText());
-log("groups:", (await api("/api/admin/task-groups")).map((g) => `${g.name}→${g.territoryName}`), "| tasks:", (await api("/api/admin/tasks")).map((t) => `${t.name}=${t.damage}`));
+log("groups:", (await api("/api/admin/task-groups")).map((g) => `${g.name}→${g.territories.map((t) => t.name).join("+")}`), "| tasks:", (await api("/api/admin/tasks")).map((t) => `${t.name}=${t.damage}`));
 await page.screenshot({ path: `${OUT}/tasks.png` });
 
 // 5. Public map now shows territories and the team legend.

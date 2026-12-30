@@ -7,10 +7,11 @@ import { pipeline } from "node:stream/promises";
 import { z } from "zod";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
-import { maps, regions, taskGroups, tasks, teamMembers, teams, territories, territoryLinks, users } from "../db/schema.js";
+import { maps, regions, taskGroups, taskGroupTerritories, tasks, teamMembers, teams, territories, territoryLinks, users } from "../db/schema.js";
 import { formatDice, parseDice } from "../game/dice.js";
 import { buildTiles, inspectImage, MapImageError } from "../maps/tiles.js";
 import { activeMap } from "./board.js";
+import type { DbOrTx } from "../game/engine.js";
 import { GOD_IDS, GODS } from "../game/gods.js";
 import type { DiscordBot } from "../discord/rest.js";
 import type { DiscordLayout } from "../discord/layout.js";
@@ -411,39 +412,70 @@ export async function adminRoutes(app: FastifyInstance, { config, db, jobs, layo
   // A group's items belong to one map region (territory): they damage it, or heal it for its owner.
   const groupBody = z.object({
     name: z.string().trim().min(1).max(80),
-    territoryId: uuid.nullable().optional(),
+    // The regions its items count in (any number; none = anywhere, attack only).
+    territoryIds: z.array(uuid).max(500).optional(),
     // Empty means no note.
     notes: z.string().trim().max(500).nullable().optional().transform((v) => (v === "" ? null : v)),
   });
 
-  app.get("/api/admin/task-groups", async () =>
-    db
-      .select({ id: taskGroups.id, name: taskGroups.name, notes: taskGroups.notes, territoryId: taskGroups.territoryId, territoryName: territories.name })
-      .from(taskGroups)
-      .leftJoin(territories, eq(territories.id, taskGroups.territoryId))
-      .orderBy(asc(taskGroups.name)),
-  );
+  // Groups with their regions (by name).
+  async function loadGroups(id?: string) {
+    const rows = await db.select().from(taskGroups).where(id ? eq(taskGroups.id, id) : undefined).orderBy(asc(taskGroups.name));
+    const links = await db
+      .select({ groupId: taskGroupTerritories.groupId, id: territories.id, name: territories.name })
+      .from(taskGroupTerritories)
+      .innerJoin(territories, eq(territories.id, taskGroupTerritories.territoryId))
+      .where(id ? eq(taskGroupTerritories.groupId, id) : undefined)
+      .orderBy(asc(territories.name));
+    return rows.map((g) => ({
+      id: g.id,
+      name: g.name,
+      notes: g.notes,
+      territories: links.filter((l) => l.groupId === g.id).map(({ id, name }) => ({ id, name })),
+    }));
+  }
 
-  async function territoryExists(id: string | null | undefined) {
-    return !id || !!(await db.select({ id: territories.id }).from(territories).where(eq(territories.id, id)))[0];
+  app.get("/api/admin/task-groups", async () => loadGroups());
+
+  async function regionsMissing(ids: string[] | undefined) {
+    if (!ids?.length) return false;
+    const found = await db.select({ id: territories.id }).from(territories).where(inArray(territories.id, [...new Set(ids)]));
+    return found.length !== new Set(ids).size;
+  }
+
+  async function setGroupRegions(tx: DbOrTx, groupId: string, ids: string[]) {
+    await tx.delete(taskGroupTerritories).where(eq(taskGroupTerritories.groupId, groupId));
+    const unique = [...new Set(ids)];
+    if (unique.length) await tx.insert(taskGroupTerritories).values(unique.map((territoryId) => ({ groupId, territoryId })));
   }
 
   app.post("/api/admin/task-groups", async (req, reply) => {
     const body = parse(groupBody, req.body, reply);
     if (!body) return;
-    if (!(await territoryExists(body.territoryId))) return bad(reply, "territoryId: no such region");
-    const [row] = await db.insert(taskGroups).values(body).onConflictDoNothing({ target: taskGroups.name }).returning();
-    return row ? reply.code(201).send(row) : bad(reply, "A group with that name already exists.", 409);
+    if (await regionsMissing(body.territoryIds)) return bad(reply, "territoryIds: no such region");
+    const id = await db.transaction(async (tx) => {
+      const [row] = await tx.insert(taskGroups).values({ name: body.name, notes: body.notes }).onConflictDoNothing({ target: taskGroups.name }).returning();
+      if (row) await setGroupRegions(tx, row.id, body.territoryIds ?? []);
+      return row?.id;
+    });
+    return id ? reply.code(201).send((await loadGroups(id))[0]) : bad(reply, "A group with that name already exists.", 409);
   });
 
   app.patch<{ Params: { id: string } }>("/api/admin/task-groups/:id", async (req, reply) => {
     const body = parse(groupBody.partial(), req.body, reply);
     if (!body) return;
     if (!uuid.safeParse(req.params.id).success) return bad(reply, "not_found", 404);
-    if (!(await territoryExists(body.territoryId))) return bad(reply, "territoryId: no such region");
+    if (await regionsMissing(body.territoryIds)) return bad(reply, "territoryIds: no such region");
+    const { territoryIds, ...fields } = body;
     try {
-      const [row] = await db.update(taskGroups).set(body).where(eq(taskGroups.id, req.params.id)).returning();
-      return row ?? bad(reply, "not_found", 404);
+      const found = await db.transaction(async (tx) => {
+        const [row] = Object.keys(fields).length
+          ? await tx.update(taskGroups).set(fields).where(eq(taskGroups.id, req.params.id)).returning()
+          : await tx.select().from(taskGroups).where(eq(taskGroups.id, req.params.id));
+        if (row && territoryIds) await setGroupRegions(tx, row.id, territoryIds);
+        return !!row;
+      });
+      return found ? (await loadGroups(req.params.id))[0] : bad(reply, "not_found", 404);
     } catch {
       return bad(reply, "A group with that name already exists.", 409);
     }

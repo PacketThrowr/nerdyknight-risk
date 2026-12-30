@@ -155,18 +155,30 @@ export const teamMembers = pgTable(
   (t) => [index("team_members_team_idx").on(t.teamId)],
 );
 
-// A group of tasks players see together, e.g. "Corrupted Gauntlet". Linked
-// to a region, its tasks only damage territories in that region; without a
-// region they count anywhere.
+// A group of tasks players see together, e.g. "Corrupted Gauntlet". Given
+// map regions (territories), its items count only in those: they damage
+// them, or heal them for their owner. With none they count anywhere (attack only).
 export const taskGroups = pgTable("task_groups", {
   id: uuid("id").primaryKey().defaultRandom(),
   name: text("name").notNull().unique(),
-  // The map region (territory) whose items these are: they damage it, or heal it for its owner.
-  territoryId: uuid("territory_id").references(() => territories.id, { onDelete: "set null" }),
   // Optional note for players (shown as ⓘ on the site and in Discord).
   notes: text("notes"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+// The map regions a task group's items belong to (any number).
+export const taskGroupTerritories = pgTable(
+  "task_group_territories",
+  {
+    groupId: uuid("group_id")
+      .notNull()
+      .references(() => taskGroups.id, { onDelete: "cascade" }),
+    territoryId: uuid("territory_id")
+      .notNull()
+      .references(() => territories.id, { onDelete: "cascade" }),
+  },
+  (t) => [primaryKey({ columns: [t.groupId, t.territoryId] }), index("task_group_territories_territory_idx").on(t.territoryId)],
+);
 
 // Something a player does in OSRS (a drop, a kill count, a quest...) and the
 // damage it deals when approved, as dice: "1d6", "2d4+1", "3".

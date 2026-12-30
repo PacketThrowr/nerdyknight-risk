@@ -2,16 +2,17 @@ import { useCallback, useEffect, useState } from "react";
 import { InfoTip } from "../components/InfoTip";
 import { api, ApiError, fetchBoard, type Task, type TaskGroup, type Territory } from "../api";
 
-// Admins: item groups (e.g. "Corrupted Gauntlet"), each belonging to a map
-// region: its items are what players pick from in that region's Discord
-// channel (they damage it, or heal it for its owner). Then the items.
+// Admins: item groups (e.g. "Corrupted Gauntlet"), each belonging to any
+// number of map regions: its items are what players pick from in those
+// regions' Discord channels (they damage them, or heal them for their owner).
+// Then the items.
 export function Tasks() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [groups, setGroups] = useState<TaskGroup[]>([]);
   const [regions, setRegions] = useState<Territory[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState({ name: "", groupId: "", damage: "1d6", notes: "" });
-  const [newGroup, setNewGroup] = useState({ name: "", territoryId: "", notes: "" });
+  const [newGroup, setNewGroup] = useState({ name: "", territoryIds: [] as string[], notes: "" });
   const [filter, setFilter] = useState<string>("all");
 
   const reload = useCallback(async () => {
@@ -44,9 +45,9 @@ export function Tasks() {
       <h1>Manage tasks</h1>
       <p className="hint">
         Damage is dice: <code>1d6</code>, <code>2d4+1</code>, <code>3d8-2</code>, keep highest <code>2d3kh1</code> (two d3s, the higher counts: advantage),
-        keep lowest <code>2d3kl1</code> (disadvantage), a number minus dice <code>19-10d2</code> (19 less ten d2s), or a fixed number. A group's items belong to one map region: players pick them in
-        that region's Discord channel, where they damage it (or heal it, for the team that holds it). Items in no region can be claimed in any region a team can
-        attack, but never heal. A form shows at most 25 items.
+        keep lowest <code>2d3kl1</code> (disadvantage), a number minus dice <code>19-10d2</code> (19 less ten d2s), or a fixed number. A group can belong to any number of map regions: players pick its
+        items in each of those regions' Discord channels, where they damage that region (or heal it, for the team that holds it). Items in no region can be claimed in
+        any region a team can attack, but never heal. A form shows at most 25 items.
       </p>
       {error && <div className="notice">{error}</div>}
 
@@ -59,7 +60,7 @@ export function Tasks() {
             <thead>
               <tr>
                 <th>Group</th>
-                <th>Map region</th>
+                <th>Map regions</th>
                 <th>Note</th>
                 <th>Tasks</th>
                 <th />
@@ -78,14 +79,12 @@ export function Tasks() {
                     />
                   </td>
                   <td>
-                    <select value={g.territoryId ?? ""} onChange={(e) => act(() => api.patch(`/api/admin/task-groups/${g.id}`, { territoryId: e.target.value || null }))} aria-label={`${g.name} region`}>
-                      <option value="">Any region</option>
-                      {regions.map((r) => (
-                        <option key={r.id} value={r.id}>
-                          {r.name}
-                        </option>
-                      ))}
-                    </select>
+<RegionPicker
+                      label={g.name}
+                      regions={regions}
+                      value={g.territories.map((x) => x.id)}
+                      onChange={(ids) => act(() => api.patch(`/api/admin/task-groups/${g.id}`, { territoryIds: ids }))}
+                    />
                   </td>
                   <td>
                     <input
@@ -116,19 +115,12 @@ export function Tasks() {
           className="inline-form"
           onSubmit={async (e) => {
             e.preventDefault();
-            if (await act(() => api.post("/api/admin/task-groups", { name: newGroup.name, territoryId: newGroup.territoryId || null, notes: newGroup.notes.trim() || null })))
-              setNewGroup({ name: "", territoryId: "", notes: "" });
+            if (await act(() => api.post("/api/admin/task-groups", { name: newGroup.name, territoryIds: newGroup.territoryIds, notes: newGroup.notes.trim() || null })))
+              setNewGroup({ name: "", territoryIds: [], notes: "" });
           }}
         >
           <input value={newGroup.name} onChange={(e) => setNewGroup({ ...newGroup, name: e.target.value })} placeholder="New group (e.g. Corrupted Gauntlet)" required maxLength={80} className="grow" />
-          <select value={newGroup.territoryId} onChange={(e) => setNewGroup({ ...newGroup, territoryId: e.target.value })} aria-label="New group region">
-            <option value="">Any region</option>
-            {regions.map((r) => (
-              <option key={r.id} value={r.id}>
-                {r.name}
-              </option>
-            ))}
-          </select>
+<RegionPicker label="New group" regions={regions} value={newGroup.territoryIds} onChange={(ids) => setNewGroup({ ...newGroup, territoryIds: ids })} />
           <input value={newGroup.notes} onChange={(e) => setNewGroup({ ...newGroup, notes: e.target.value })} placeholder="Note (optional, shown as ⓘ)" maxLength={500} className="grow" aria-label="New group note" />
           <button className="btn btn-ghost" type="submit">
             Add group
@@ -206,7 +198,8 @@ export function Tasks() {
 function TaskRow({ task, groups, act }: { task: Task; groups: TaskGroup[]; act: (fn: () => Promise<unknown>) => Promise<boolean> }) {
   const [damage, setDamage] = useState(task.damage);
   useEffect(() => setDamage(task.damage), [task.damage]);
-  const region = groups.find((g) => g.id === task.groupId)?.territoryName;
+  const where = groups.find((g) => g.id === task.groupId)?.territories ?? [];
+  const region = where.length > 3 ? `${where.length} regions` : where.map((x) => x.name).join(", ");
   return (
     <tr className={task.isActive ? "" : "row-off"}>
       <td>
@@ -251,5 +244,40 @@ function TaskRow({ task, groups, act }: { task: Task; groups: TaskGroup[]; act: 
         </button>
       </td>
     </tr>
+  );
+}
+
+// A group's regions: chips (× removes one) and a picker to add another.
+// None: its items count against any region (attack only).
+function RegionPicker({ label, regions, value, onChange }: { label: string; regions: Territory[]; value: string[]; onChange: (ids: string[]) => void }) {
+  const chosen = value.map((id) => regions.find((r) => r.id === id)).filter((r): r is Territory => !!r);
+  const left = regions.filter((r) => !value.includes(r.id)).sort((a, b) => a.name.localeCompare(b.name));
+  return (
+    <div className="region-picker">
+      {chosen.length ? (
+        <ul className="chips">
+          {chosen.map((r) => (
+            <li key={r.id}>
+              {r.name}
+              <button type="button" className="chip-x" onClick={() => onChange(value.filter((id) => id !== r.id))} aria-label={`Remove ${r.name} from ${label}`}>
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <span className="muted small">Any region</span>
+      )}
+      {left.length > 0 && (
+        <select value="" onChange={(e) => e.target.value && onChange([...value, e.target.value])} aria-label={`${label}: add region`}>
+          <option value="">+ Add region…</option>
+          {left.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+      )}
+    </div>
   );
 }

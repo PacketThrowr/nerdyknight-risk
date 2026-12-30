@@ -211,7 +211,7 @@ export async function setup(config: Config, fetchImpl: FetchLike, opts: { rng?: 
   const { db, sql } = createDb(config.DATABASE_URL);
   await runMigrations(db);
   await db.execute(
-    dsql`truncate users, sessions, settings, maps, regions, teams, territories, territory_links, team_members, tasks, submissions, points, events cascade`,
+    dsql`truncate users, sessions, settings, maps, regions, teams, territories, territory_links, team_members, task_groups, task_group_territories, tasks, submissions, points, events cascade`,
   );
   const jobs = new MapJobs();
   const bus = new LiveBus();

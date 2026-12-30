@@ -49,7 +49,7 @@ await api(`/api/admin/teams/${red.id}`, { method: "PATCH", body: JSON.stringify(
 {
   const b = await (await fetch(BASE + "/api/board")).json();
   const varrock = b.territories.find((t) => t.name === "Varrock");
-  const g = await api("/api/admin/task-groups", { method: "POST", body: JSON.stringify({ name: "Varrock drops", territoryId: varrock.id }) });
+  const g = await api("/api/admin/task-groups", { method: "POST", body: JSON.stringify({ name: "Varrock drops", territoryIds: [varrock.id] }) });
   await api("/api/admin/tasks", { method: "POST", body: JSON.stringify({ name: "Guard drop", damage: "1d4", groupId: g.id }) });
   await api("/api/admin/territories", { method: "POST", body: JSON.stringify({ name: "Quiet Isle", polygon: [[1500, 80], [1750, 80], [1750, 260], [1500, 260]] }) });
 }

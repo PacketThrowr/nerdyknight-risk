@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type PublicTask } from "../api";
 import { InfoTip } from "../components/InfoTip";
+import { regionNames } from "../rules";
 
 // Public: what counts, where, and how hard it hits.
 export function TasksView() {
@@ -10,11 +11,11 @@ export function TasksView() {
     api.get<PublicTask[]>("/api/tasks").then(setTasks, () => setTasks([]));
   }, []);
   if (!tasks) return <div className="page-msg">Loading…</div>;
-  const shown = tasks.filter((t) => !q || `${t.name} ${t.group?.name ?? ""} ${t.territory?.name ?? ""}`.toLowerCase().includes(q.toLowerCase()));
+  const shown = tasks.filter((t) => !q || `${t.name} ${t.group?.name ?? ""} ${t.territories.map((x) => x.name).join(" ")}`.toLowerCase().includes(q.toLowerCase()));
   const groups = new Map<string, { name: string; notes: string | null; region: string | null; list: PublicTask[] }>();
   for (const t of shown) {
     const key = t.group?.id ?? "";
-    if (!groups.has(key)) groups.set(key, { name: t.group?.name ?? "Other items", notes: t.group?.notes ?? null, region: t.territory?.name ?? null, list: [] });
+    if (!groups.has(key)) groups.set(key, { name: t.group?.name ?? "Other items", notes: t.group?.notes ?? null, region: regionNames(t), list: [] });
     groups.get(key)!.list.push(t);
   }
   return (

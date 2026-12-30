@@ -126,16 +126,16 @@ export interface PublicTask {
   damage: string;
   notes: string | null;
   group: { id: string; name: string; notes: string | null } | null;
-  // The map region (territory) the item belongs to; null: any region.
-  territory: { id: string; name: string } | null;
+  // The map regions (territories) the item counts in, through its group; none: any region.
+  territories: { id: string; name: string }[];
 }
 
 export interface TaskGroup {
   id: string;
   name: string;
   notes: string | null;
-  territoryId: string | null;
-  territoryName: string | null;
+  // The regions its items count in; none: any region.
+  territories: { id: string; name: string }[];
 }
 
 export interface AdminTeam {

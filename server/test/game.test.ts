@@ -57,10 +57,10 @@ async function world(c: Ctx) {
   const listed = (await inj("GET", "/api/admin/teams")).json();
   red = { ...red, ...listed.find((t: { id: string }) => t.id === red.id) };
   blue = { ...blue, ...listed.find((t: { id: string }) => t.id === blue.id) };
-  const bGroup = (await inj("POST", "/api/admin/task-groups", { name: "B drops", territoryId: T.B!.id })).json();
-  const aGroup = (await inj("POST", "/api/admin/task-groups", { name: "A drops", territoryId: T.A!.id })).json();
-  const cGroup = (await inj("POST", "/api/admin/task-groups", { name: "C drops", territoryId: T.C!.id })).json();
-  const dGroup = (await inj("POST", "/api/admin/task-groups", { name: "D drops", territoryId: T.D!.id })).json();
+  const bGroup = (await inj("POST", "/api/admin/task-groups", { name: "B drops", territoryIds: [T.B!.id] })).json();
+  const aGroup = (await inj("POST", "/api/admin/task-groups", { name: "A drops", territoryIds: [T.A!.id] })).json();
+  const cGroup = (await inj("POST", "/api/admin/task-groups", { name: "C drops", territoryIds: [T.C!.id] })).json();
+  const dGroup = (await inj("POST", "/api/admin/task-groups", { name: "D drops", territoryIds: [T.D!.id] })).json();
   await inj("POST", "/api/admin/tasks", { name: "Fang", damage: "2", groupId: dGroup.id });
   const whip = (await inj("POST", "/api/admin/tasks", { name: "Whip", damage: "5", groupId: bGroup.id, notes: "Tradeable drop only" })).json();
   const ahrim = (await inj("POST", "/api/admin/tasks", { name: "Ahrim's hood", damage: "3", groupId: aGroup.id })).json();
@@ -175,7 +175,7 @@ test("the team comes from the player's Discord role; info commands answer privat
   expect((await cmd(ctx, "territories", OTHER_CH, w.redRole)).data.content).toMatch(/holds 1:[\s\S]*\*\*A\*\* 10\/15 HP <#510000000000000001>/);
   expect((await cmd(ctx, "targets", OTHER_CH, w.blueRole)).data.content).toMatch(/can't attack anything/);
   const tasks = (await cmd(ctx, "tasks", OTHER_CH, [])).data.content;
-  expect(tasks).toMatch(/__A__ <#510000000000000001>\n• \*\*Ahrim's hood\*\* — 3 · A drops[\s\S]*__B__ <#510000000000000002>\n• \*\*Whip\*\* — 5 · B drops\n  ℹ️ Tradeable drop only[\s\S]*__Any region__\n• \*\*Dice\*\*/);
+  expect(tasks).toMatch(/__A drops__ · <#510000000000000001>\n• \*\*Ahrim's hood\*\* — 3[\s\S]*__B drops__ · <#510000000000000002>\n• \*\*Whip\*\* — 5\n  ℹ️ Tradeable drop only[\s\S]*__Other items__ · any region\n• \*\*Dice\*\*/);
   expect((await cmd(ctx, "standings", OTHER_CH, [])).data.content).toMatch(/Standings:[\s\S]*Red/);
 });
 
@@ -386,7 +386,7 @@ test("a region with no items of its own isn't needed by the gods: not dealt, not
   expect((await terr(ctx, E.id)).ownerTeamId).toBeNull();
   expect((await ctx.app.inject("/api/events")).json()[0]).toMatchObject({ type: "dealt", data: { regions: 4, notNeeded: 1 } });
   // Give E an item: it's needed again.
-  const eGroup = (await w.inj("POST", "/api/admin/task-groups", { name: "E drops", territoryId: E.id })).json();
+  const eGroup = (await w.inj("POST", "/api/admin/task-groups", { name: "E drops", territoryIds: [E.id] })).json();
   await w.inj("POST", "/api/admin/tasks", { name: "Egg", damage: "1", groupId: eGroup.id });
   expect((await w.inj("PATCH", `/api/admin/territories/${E.id}/state`, { ownerTeamId: w.red.id })).statusCode).toBe(200);
 });
@@ -400,7 +400,7 @@ test("a region with 0 HP has no health: out of play even with items, and held re
   expect(E).toMatchObject({ baseHp: 0, maxHp: 0, currentHp: 0 });
   await w.inj("POST", "/api/admin/links", { aId: w.T.A!.id, bId: E.id });
   ctx.discord.channels.push({ id: "510000000000000005", name: "e", type: 0, parent_id: null, position: 0 });
-  const eGroup = (await w.inj("POST", "/api/admin/task-groups", { name: "E drops", territoryId: E.id })).json();
+  const eGroup = (await w.inj("POST", "/api/admin/task-groups", { name: "E drops", territoryIds: [E.id] })).json();
   await w.inj("POST", "/api/admin/tasks", { name: "Egg", damage: "1", groupId: eGroup.id });
   // Items, but no health: still not needed.
   const given = await w.inj("PATCH", `/api/admin/territories/${E.id}/state`, { ownerTeamId: w.red.id });
@@ -956,7 +956,7 @@ test("public: items with their map region, region channels, map credit; no websi
   ctx = await setupWithUsers();
   const { T } = await world(ctx);
   const list = (await ctx.app.inject("/api/tasks")).json();
-  expect(list.map((t: { name: string; group: { name: string } | null; territory: { name: string } | null }) => [t.name, t.group?.name ?? null, t.territory?.name ?? null])).toEqual([
+  expect(list.map((t: { name: string; group: { name: string } | null; territories: { name: string }[] }) => [t.name, t.group?.name ?? null, t.territories[0]?.name ?? null])).toEqual([
     ["Ahrim's hood", "A drops", "A"],
     ["Whip", "B drops", "B"],
     ["Seed", "C drops", "C"],
@@ -977,13 +977,13 @@ test("item groups: unique names, real regions; deleting a region or group frees 
   ctx = await setupWithUsers();
   const { T, whip, bGroup, inj } = await world(ctx);
   expect((await inj("POST", "/api/admin/task-groups", { name: "B drops" })).statusCode).toBe(409);
-  expect((await inj("POST", "/api/admin/task-groups", { name: "X", territoryId: "00000000-0000-0000-0000-000000000000" })).statusCode).toBe(400);
+  expect((await inj("POST", "/api/admin/task-groups", { name: "X", territoryIds: ["00000000-0000-0000-0000-000000000000"] })).statusCode).toBe(400);
   expect((await ctx.app.inject({ url: "/api/admin/task-groups", cookies: ctx.nonAdmin })).statusCode).toBe(403);
-  expect((await inj("GET", "/api/admin/task-groups")).json().find((g: { id: string }) => g.id === bGroup.id)).toMatchObject({ name: "B drops", territoryName: "B" });
+  expect((await inj("GET", "/api/admin/task-groups")).json().find((g: { id: string }) => g.id === bGroup.id)).toMatchObject({ name: "B drops", territories: [{ id: T.B!.id, name: "B" }] });
 
   // Deleting the region: the group stays, belonging nowhere, so its items count in any region.
   await inj("DELETE", `/api/admin/territories/${T.B!.id}`);
-  expect((await inj("GET", "/api/admin/task-groups")).json().find((g: { id: string }) => g.id === bGroup.id).territoryId).toBeNull();
+  expect((await inj("GET", "/api/admin/task-groups")).json().find((g: { id: string }) => g.id === bGroup.id).territories).toEqual([]);
   // Deleting the group: the item stays, ungrouped.
   await inj("DELETE", `/api/admin/task-groups/${bGroup.id}`);
   expect((await inj("GET", "/api/admin/tasks")).json().find((t: { id: string }) => t.id === whip.id).groupId).toBeNull();
@@ -1003,7 +1003,7 @@ test("a task group can carry a note: admin list, public tasks, /tasks, the form 
   expect(pub.find((t: { id: string }) => t.id === w.ahrim.id).group.notes).toBeNull();
   // /tasks: the note once, before the group's first item.
   const tasks = (await cmd(ctx, "tasks", OTHER_CH, [])).data.content;
-  expect(tasks).toMatch(/__B__ <#510000000000000002>\nℹ️ \*B drops\*: Kill count screenshots only\n• \*\*Whip\*\*/);
+  expect(tasks).toMatch(/__B drops__ · <#510000000000000002>\nℹ️ Kill count screenshots only\n• \*\*Whip\*\*/);
   expect(tasks.match(/Kill count/g)).toHaveLength(1);
   // The form's option and the claim post.
   await setDiscord(w, { reviewChannelId: REVIEW_CH, staffRoleId: STAFF_ROLE });
@@ -1015,4 +1015,37 @@ test("a task group can carry a note: admin list, public tasks, /tasks, the form 
   expect(embedOf(post.body).fields!.find((f) => f.name === "Item")!.value).toBe("Whip (B drops)\nℹ️ Tradeable drop only\nℹ️ B drops: Kill count screenshots only");
   // Clearing it.
   expect((await w.inj("PATCH", `/api/admin/task-groups/${w.bGroup.id}`, { notes: null })).json().notes).toBeNull();
+});
+
+test("a task group can belong to several regions: its items count in each, heal each, and keep them in play", async () => {
+  ctx = await setupWithUsers();
+  const w = await world(ctx);
+  // Red holds A; B and C are next to it (B unclaimed, C Blue's in this world or not: whatever targets says).
+  const multi = (await w.inj("POST", "/api/admin/task-groups", { name: "Slayer", territoryIds: [w.T.A!.id, w.T.B!.id, w.T.A!.id] })).json();
+  expect(multi.territories.map((t: { name: string }) => t.name)).toEqual(["A", "B"]);
+  const kill = (await w.inj("POST", "/api/admin/tasks", { name: "Kill", damage: "1", groupId: multi.id })).json();
+  // Public tasks list every region.
+  const pub = (await ctx.app.inject("/api/tasks")).json().find((t: { id: string }) => t.id === kill.id);
+  expect(pub.territories.map((t: { name: string }) => t.name)).toEqual(["A", "B"]);
+  await start(ctx);
+  // In A's channel (Red's): heals A. In B's: attacks B. In C's: not offered.
+  const formA = await cmd(ctx, "submit", CH.A, w.redRole);
+  expect(formA.data.components[0].component.options.map((o: { label: string }) => o.label)).toContain("Kill");
+  const formB = await cmd(ctx, "submit", CH.B, w.redRole);
+  expect(formB.data.components[0].component.options.find((o: { label: string }) => o.label === "Kill").description).toBe("🎲 1 · Slayer");
+  const formC = await cmd(ctx, "submit", CH.C, w.blueRole, RIVAL);
+  expect(JSON.stringify(formC.data)).not.toContain("Kill");
+  expect((await claim(ctx, { territoryId: w.T.B!.id, channel: CH.B, taskId: kill.id, roles: w.redRole })).reply!.content).toMatch(/Claim sent/);
+  expect((await claim(ctx, { territoryId: w.T.C!.id, channel: CH.C, taskId: kill.id, roles: w.blueRole, user: RIVAL })).reply!.content).toMatch(/That item belongs to A or B, so it only counts there/);
+  // /tasks: one heading with both channels.
+  expect((await cmd(ctx, "tasks", OTHER_CH, [])).data.content).toContain(`__Slayer__ · <#${CH.A}>, <#${CH.B}>`);
+  // Dropping B's own group: B stays in play through Slayer.
+  await w.inj("DELETE", `/api/admin/task-groups/${w.bGroup.id}`);
+  await w.inj("PATCH", `/api/admin/tasks/${w.whip.id}`, { isActive: false });
+  expect((await cmd(ctx, "targets", OTHER_CH, w.redRole)).data.content).toMatch(/\*\*B\*\*/);
+  // Down to A only: B is no longer needed by the gods.
+  expect((await w.inj("PATCH", `/api/admin/task-groups/${multi.id}`, { territoryIds: [w.T.A!.id] })).json().territories).toEqual([{ id: w.T.A!.id, name: "A" }]);
+  expect((await cmd(ctx, "targets", OTHER_CH, w.redRole)).data.content).not.toMatch(/\*\*B\*\*/);
+  // A notes-only patch leaves the regions alone.
+  expect((await w.inj("PATCH", `/api/admin/task-groups/${multi.id}`, { notes: "hi" })).json().territories).toHaveLength(1);
 });

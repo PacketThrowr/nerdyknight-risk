@@ -1,8 +1,8 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
-import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
-import { submissions, taskGroups, tasks, teams, territories } from "../db/schema.js";
+import { submissions, taskGroups, taskGroupTerritories, tasks, teams, territories } from "../db/schema.js";
 import type { LiveBus } from "../game/bus.js";
 import { approveSubmission, GameError, heldCount, inPlayIds, NOT_NEEDED, rejectSubmission, standings, validTargetIds } from "../game/engine.js";
 import { getSettings } from "../game/settings.js";
@@ -130,12 +130,15 @@ export async function discordRoutes(
   // it, or heal it if it's theirs), and items that count anywhere (attack).
   async function itemsFor(teamId: string, t: typeof territories.$inferSelect) {
     const own = t.ownerTeamId === teamId;
+    // Its group belongs to this region / to no region at all.
+    const here = sql`exists (select 1 from ${taskGroupTerritories} gt where gt.group_id = ${tasks.groupId} and gt.territory_id = ${t.id})`;
+    const anywhere = sql`not exists (select 1 from ${taskGroupTerritories} gt where gt.group_id = ${tasks.groupId})`;
     const rows = await db
-      .select({ id: tasks.id, name: tasks.name, damage: tasks.damage, notes: tasks.notes, group: taskGroups.name, groupNotes: taskGroups.notes, home: taskGroups.territoryId })
+      .select({ id: tasks.id, name: tasks.name, damage: tasks.damage, notes: tasks.notes, group: taskGroups.name, groupNotes: taskGroups.notes, home: sql<boolean>`${here}` })
       .from(tasks)
       .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
-      .where(and(eq(tasks.isActive, true), own ? eq(taskGroups.territoryId, t.id) : or(eq(taskGroups.territoryId, t.id), isNull(taskGroups.territoryId))))
-      .orderBy(sql`${taskGroups.territoryId} is null`, sql`${taskGroups.name} nulls last`, asc(tasks.name));
+      .where(and(eq(tasks.isActive, true), own ? here : or(here, anywhere)))
+      .orderBy(sql`${here} desc`, sql`${taskGroups.name} nulls last`, asc(tasks.name));
     return { own, items: rows };
   }
 
@@ -369,30 +372,35 @@ export async function discordRoutes(
     return ephemeral(`🏰 **${team.name}** holds ${rows.length}:\n${lines.slice(0, 30).join("\n")}`);
   }
 
+  // Items by group, each group with the regions it counts in (a group can
+  // belong to several); groups in no region, and ungrouped items, count anywhere.
   async function tasksReply() {
     const rows = await db
-      .select({ name: tasks.name, damage: tasks.damage, notes: tasks.notes, group: taskGroups.name, groupNotes: taskGroups.notes, region: territories.name, channel: territories.discordChannelId })
+      .select({ name: tasks.name, damage: tasks.damage, notes: tasks.notes, groupId: tasks.groupId, group: taskGroups.name, groupNotes: taskGroups.notes })
       .from(tasks)
       .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
-      .leftJoin(territories, eq(territories.id, taskGroups.territoryId))
       .where(eq(tasks.isActive, true))
-      .orderBy(sql`${territories.name} nulls last`, sql`${taskGroups.name} nulls last`, asc(tasks.name));
+      .orderBy(sql`${taskGroups.name} nulls last`, asc(tasks.name));
     if (!rows.length) return ephemeral("No items yet.");
+    const links = await db
+      .select({ groupId: taskGroupTerritories.groupId, name: territories.name, channel: territories.discordChannelId })
+      .from(taskGroupTerritories)
+      .innerJoin(territories, eq(territories.id, taskGroupTerritories.territoryId))
+      .orderBy(asc(territories.name));
+    const regionsOf = (groupId: string | null) => links.filter((l) => l.groupId === groupId);
+    // Groups with regions first, then the ones that count anywhere.
+    const sorted = [...rows].sort((a, b) => Number(!regionsOf(a.groupId).length) - Number(!regionsOf(b.groupId).length));
     const lines: string[] = [];
-    let current: string | undefined;
-    const noted = new Set<string>();
-    for (const t of rows.slice(0, 40)) {
-      const head = t.region ? `__${t.region}__${t.channel ? ` <#${t.channel}>` : ""}` : "__Any region__";
-      if (head !== current) {
-        current = head;
-        lines.push(head);
+    let current: string | null | undefined;
+    for (const t of sorted.slice(0, 40)) {
+      if (t.groupId !== current) {
+        current = t.groupId;
+        const where = regionsOf(t.groupId);
+        const places = where.length ? where.map((r) => (r.channel ? `<#${r.channel}>` : r.name)).join(", ") : "any region";
+        lines.push(`__${t.group ?? "Other items"}__ · ${places}`);
+        if (t.groupNotes) lines.push(`ℹ️ ${t.groupNotes.slice(0, 200)}`);
       }
-      // A group's note, once, before its first item.
-      if (t.group && t.groupNotes && !noted.has(t.group)) {
-        noted.add(t.group);
-        lines.push(`ℹ️ *${t.group}*: ${t.groupNotes.slice(0, 200)}`);
-      }
-      lines.push(`• **${t.name}** — ${t.damage}${t.group ? ` · ${t.group}` : ""}${t.notes ? `\n  ℹ️ ${t.notes.slice(0, 200)}` : ""}`);
+      lines.push(`• **${t.name}** — ${t.damage}${t.notes ? `\n  ℹ️ ${t.notes.slice(0, 200)}` : ""}`);
     }
     const more = rows.length > 40 ? `\n…and ${rows.length - 40} more on the website.` : "";
     return ephemeral(`📜 Items (dice):\n${lines.join("\n")}${more}\n${config.PUBLIC_URL}/#/tasks`);

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
-import { events, submissions, taskGroups, tasks, territories } from "../db/schema.js";
+import { events, submissions, taskGroups, taskGroupTerritories, tasks, territories } from "../db/schema.js";
 import type { LiveBus } from "../game/bus.js";
 import { SCREENSHOT_MIME, screenshotDir } from "../game/submit.js";
 
@@ -46,7 +46,7 @@ export async function gameRoutes(app: FastifyInstance, { config, db, bus }: { co
     });
   });
 
-  // Public: the active items, their dice, their group and the map region (territory) they belong to.
+  // Public: the active items, their dice, their group and the map regions (territories) they belong to.
   app.get("/api/tasks", async () => {
     const rows = await db
       .select({
@@ -57,18 +57,21 @@ export async function gameRoutes(app: FastifyInstance, { config, db, bus }: { co
         groupId: taskGroups.id,
         groupName: taskGroups.name,
         groupNotes: taskGroups.notes,
-        territoryId: territories.id,
-        territoryName: territories.name,
       })
       .from(tasks)
       .leftJoin(taskGroups, eq(taskGroups.id, tasks.groupId))
-      .leftJoin(territories, eq(territories.id, taskGroups.territoryId))
       .where(eq(tasks.isActive, true))
       .orderBy(sql`${taskGroups.name} nulls last`, asc(tasks.name));
-    return rows.map(({ groupId, groupName, groupNotes, territoryId, territoryName, ...t }) => ({
+    const links = await db
+      .select({ groupId: taskGroupTerritories.groupId, id: territories.id, name: territories.name })
+      .from(taskGroupTerritories)
+      .innerJoin(territories, eq(territories.id, taskGroupTerritories.territoryId))
+      .orderBy(asc(territories.name));
+    return rows.map(({ groupId, groupName, groupNotes, ...t }) => ({
       ...t,
       group: groupId ? { id: groupId, name: groupName!, notes: groupNotes } : null,
-      territory: territoryId ? { id: territoryId, name: territoryName! } : null,
+      // None: the item counts against any region (attack only).
+      territories: groupId ? links.filter((l) => l.groupId === groupId).map(({ id, name }) => ({ id, name })) : [],
     }));
   });
 
