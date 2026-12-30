@@ -1049,3 +1049,16 @@ test("a task group can belong to several regions: its items count in each, heal 
   // A notes-only patch leaves the regions alone.
   expect((await w.inj("PATCH", `/api/admin/task-groups/${multi.id}`, { notes: "hi" })).json().territories).toHaveLength(1);
 });
+
+test("several dice terms: 1d8+1d4-1 rolls both dice and shows the sum as written", async () => {
+  ctx = await setupWithUsers({ rng: () => 0.99 }); // every die rolls its max
+  const w = await world(ctx);
+  const mixed = (await w.inj("POST", "/api/admin/tasks", { name: "Mixed", damage: " 1D8 + 1d4 - 1 " })).json();
+  expect(mixed.damage).toBe("1d8+1d4-1");
+  await start(ctx);
+  const { sub } = await redClaims(ctx, w, mixed.id);
+  expect((await approveOnSite(ctx, sub.id)).json()).toMatchObject({ dice: "1d8+1d4-1", rolls: [8, 4], total: 11, amount: 10, captured: true });
+  const roll = await rollIn(ctx, (await claimThread(ctx, sub.id)).thread.id);
+  expect(embedOf(roll.body).title).toBe("🎲 Mixed: 1d8+1d4-1 → 11");
+  expect(embedOf(roll.body).description).toContain("`8` + `4` − 1 = **11**");
+});

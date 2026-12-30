@@ -1,84 +1,106 @@
-// Damage expressions for tasks: "NdS", "NdS+M", "NdS-M" or a flat "M", and
-// keep-highest / keep-lowest: "NdSkhK" rolls N dice and keeps the K highest
-// ("2d20kh1": advantage), "NdSklK" the K lowest ("2d20kl1": disadvantage);
-// "kh"/"kl" alone keep 1. N 1-20 dice, S 1-100 sides, M 0-100, K 1-N.
-// A number minus dice, "M-NdS" ("19-10d2": 19 less ten d2s), also works.
-// Whitespace and case are ignored. A roll can come out to 0 (that drop did
-// nothing this time; below 0 counts as 0), but its best roll must be at least 1.
+// Damage expressions for tasks: dice and numbers added or taken away, in any
+// order: "1d6", "2d4+1", "19-10d2", "1d8+1d4-1", "7".
+// A dice term is "NdS", or keep-highest / keep-lowest: "NdSkhK" rolls N dice
+// and keeps the K highest ("2d20kh1": advantage), "NdSklK" the K lowest
+// ("2d20kl1": disadvantage); "kh"/"kl" alone keep 1.
+// Limits: at most 6 terms and 20 dice in all; N 1-20, S 1-100, K 1-N,
+// numbers 0-100. Whitespace and case are ignored.
+// A roll can come out to 0 (that drop did nothing this time; below 0 counts
+// as 0), but its best roll must be at least 1.
+export type DiceTerm =
+  | { kind: "dice"; sign: 1 | -1; count: number; sides: number; keep?: { mode: "h" | "l"; n: number } }
+  | { kind: "flat"; sign: 1 | -1; value: number };
+
 export interface Dice {
-  count: number;
-  sides: number;
-  modifier: number;
-  // Keep only the highest or lowest few of the dice rolled.
-  keep?: { mode: "h" | "l"; n: number };
-  // "M-NdS": the dice are taken off the modifier instead of added to it.
-  subtract?: true;
+  terms: DiceTerm[];
 }
 
-const RE = /^(?:(\d+)d(\d+)(?:k([hl])(\d+)?)?(?:([+-])(\d+))?|(\d+))$/i;
-const SUB = /^(\d+)-(\d+d\d+(?:k[hl]\d*)?)$/i;
+export const MAX_TERMS = 6;
+export const MAX_DICE = 20;
+
+const TERM = /^(?:(\d+)d(\d+)(?:k([hl])(\d+)?)?|(\d+))$/i;
 
 export function parseDice(input: string): Dice | null {
-  const text = input.replace(/\s+/g, "");
-  const sub = SUB.exec(text);
-  if (sub) {
-    const base = Number(sub[1]);
-    const d = parseDice(sub[2]!);
-    if (!d || base > 100) return null;
-    const out: Dice = { ...d, modifier: base, subtract: true };
-    // Its best roll (the lowest dice) must still do at least 1.
-    return diceRange(out).max >= 1 ? out : null;
+  const text = input.replace(/\s+/g, "").toLowerCase();
+  if (!text || !/^[0-9dkhl+-]+$/.test(text) || /^[+-]|[+-]$|[+-]{2}/.test(text)) return null;
+  const parts = text.split(/(?=[+-])/);
+  if (parts.length > MAX_TERMS) return null;
+  const terms: DiceTerm[] = [];
+  for (const part of parts) {
+    const sign: 1 | -1 = part.startsWith("-") ? -1 : 1;
+    const m = TERM.exec(part.replace(/^[+-]/, ""));
+    if (!m) return null;
+    if (m[5] !== undefined) {
+      const value = Number(m[5]);
+      if (value > 100) return null;
+      terms.push({ kind: "flat", sign, value });
+      continue;
+    }
+    const count = Number(m[1]);
+    const sides = Number(m[2]);
+    if (count < 1 || count > MAX_DICE || sides < 1 || sides > 100) return null;
+    const term: DiceTerm = { kind: "dice", sign, count, sides };
+    if (m[3]) {
+      const n = m[4] === undefined ? 1 : Number(m[4]);
+      if (n < 1 || n > count) return null;
+      // Keeping all of them is just rolling them.
+      if (n < count) term.keep = { mode: m[3] as "h" | "l", n };
+    }
+    terms.push(term);
   }
-  const m = RE.exec(text);
-  if (!m) return null;
-  if (m[7] !== undefined) {
-    const flat = Number(m[7]);
-    return flat >= 1 && flat <= 100 ? { count: 0, sides: 0, modifier: flat } : null;
-  }
-  const count = Number(m[1]);
-  const sides = Number(m[2]);
-  const mod = m[6] === undefined ? 0 : Number(m[6]) * (m[5] === "-" ? -1 : 1);
-  if (count < 1 || count > 20 || sides < 1 || sides > 100 || Math.abs(mod) > 100) return null;
-  let keep: Dice["keep"];
-  if (m[3]) {
-    const n = m[4] === undefined ? 1 : Number(m[4]);
-    if (n < 1 || n > count) return null;
-    // Keeping all of them is just rolling them.
-    if (n < count) keep = { mode: m[3].toLowerCase() as "h" | "l", n };
-  }
+  if (terms.reduce((a, t) => a + (t.kind === "dice" ? t.count : 0), 0) > MAX_DICE) return null;
+  const dice = { terms };
   // It must be able to do something: its best roll at least 1.
-  if ((keep?.n ?? count) * sides + mod < 1) return null;
-  return keep ? { count, sides, modifier: mod, keep } : { count, sides, modifier: mod };
+  return diceRange(dice).max >= 1 ? dice : null;
 }
 
 export function formatDice(d: Dice): string {
-  if (d.count === 0) return String(d.modifier);
-  if (d.subtract) return `${d.modifier}-${formatDice({ ...d, modifier: 0, subtract: undefined })}`;
-  const mod = d.modifier === 0 ? "" : d.modifier > 0 ? `+${d.modifier}` : String(d.modifier);
-  const keep = d.keep ? `k${d.keep.mode}${d.keep.n}` : "";
-  return `${d.count}d${d.sides}${keep}${mod}`;
+  return d.terms
+    .map((t, i) => {
+      const body = t.kind === "flat" ? String(t.value) : `${t.count}d${t.sides}${t.keep ? `k${t.keep.mode}${t.keep.n}` : ""}`;
+      return t.sign < 0 ? `-${body}` : i === 0 ? body : `+${body}`;
+    })
+    .join("");
 }
 
+// Lowest and highest totals (the lowest never below 0).
 export function diceRange(d: Dice): { min: number; max: number } {
-  const counted = d.keep?.n ?? d.count;
-  if (d.subtract) return { min: Math.max(0, d.modifier - counted * d.sides), max: d.modifier - counted };
-  return { min: Math.max(0, counted + d.modifier), max: counted * d.sides + d.modifier };
+  let lo = 0, hi = 0;
+  for (const t of d.terms) {
+    const [a, b] = t.kind === "flat" ? [t.value, t.value] : [t.keep?.n ?? t.count, (t.keep?.n ?? t.count) * t.sides];
+    if (t.sign > 0) (lo += a), (hi += b);
+    else (lo -= b), (hi -= a);
+  }
+  return { min: Math.max(0, lo), max: hi };
+}
+
+// All the dice in rolling order, as [term index, sides] per die.
+export function diceOf(d: Dice): { term: number; sides: number }[] {
+  return d.terms.flatMap((t, term) => (t.kind === "dice" ? Array.from({ length: t.count }, () => ({ term, sides: t.sides })) : []));
 }
 
 // rng() returns [0, 1). Injected so tests (and replays) are deterministic.
-// `dropped`: indexes of the dice that didn't count (keep-highest/lowest);
-// on ties the later dice are dropped.
+// `rolls`: every die, in order; `dropped`: indexes (into rolls) of the dice
+// that didn't count (keep highest/lowest); on ties the later dice are dropped.
 export function roll(d: Dice, rng: () => number = Math.random): { rolls: number[]; dropped: number[]; total: number } {
-  const rolls = Array.from({ length: d.count }, () => 1 + Math.floor(rng() * d.sides));
-  let dropped: number[] = [];
-  if (d.keep) {
-    const order = rolls.map((v, i) => ({ v, i })).sort((a, b) => (d.keep!.mode === "h" ? b.v - a.v : a.v - b.v) || a.i - b.i);
-    dropped = order
-      .slice(d.keep.n)
-      .map((x) => x.i)
-      .sort((a, b) => a - b);
+  const rolls: number[] = [];
+  const dropped: number[] = [];
+  let sum = 0;
+  for (const t of d.terms) {
+    if (t.kind === "flat") {
+      sum += t.sign * t.value;
+      continue;
+    }
+    const start = rolls.length;
+    const mine = Array.from({ length: t.count }, () => 1 + Math.floor(rng() * t.sides));
+    rolls.push(...mine);
+    let out: number[] = [];
+    if (t.keep) {
+      const order = mine.map((v, i) => ({ v, i })).sort((a, b) => (t.keep!.mode === "h" ? b.v - a.v : a.v - b.v) || a.i - b.i);
+      out = order.slice(t.keep.n).map((x) => x.i);
+      dropped.push(...out.map((i) => start + i).sort((a, b) => a - b));
+    }
+    sum += t.sign * mine.reduce((a, v, i) => (out.includes(i) ? a : a + v), 0);
   }
-  const kept = rolls.filter((_, i) => !dropped.includes(i));
-  const sum = kept.reduce((a, b) => a + b, 0);
-  return { rolls, dropped, total: Math.max(0, d.subtract ? d.modifier - sum : sum + d.modifier) };
+  return { rolls, dropped, total: Math.max(0, sum) };
 }

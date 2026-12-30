@@ -45,7 +45,7 @@ export function Tasks() {
       <h1>Manage tasks</h1>
       <p className="hint">
         Damage is dice: <code>1d6</code>, <code>2d4+1</code>, <code>3d8-2</code>, keep highest <code>2d3kh1</code> (two d3s, the higher counts: advantage),
-        keep lowest <code>2d3kl1</code> (disadvantage), a number minus dice <code>19-10d2</code> (19 less ten d2s), or a fixed number. A group can belong to any number of map regions: players pick its
+        keep lowest <code>2d3kl1</code> (disadvantage), or several added or taken away: <code>1d8+1d4-1</code>, <code>19-10d2</code> (19 less ten d2s); or a fixed number. Up to 20 dice and 6 parts. A group can belong to any number of map regions: players pick its
         items in each of those regions' Discord channels, where they damage that region (or heal it, for the team that holds it). Items in no region can be claimed in
         any region a team can attack, but never heal. A form shows at most 25 items.
       </p>

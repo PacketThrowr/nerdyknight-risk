@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { parseDice } from "../game/dice.js";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -14,14 +15,10 @@ export interface CardInput {
   player: string;
   task: string;
   territory: string;
-  dice: string; // "2d6+1"
-  sides: number; // 0 for a flat number
+  dice: string; // "2d6+1", "1d8+1d4-1": drawn as written, each die as it landed
   rolls: number[];
   // Indexes of dice that didn't count (keep highest/lowest): drawn faded and crossed out.
   dropped?: number[];
-  modifier: number;
-  // "19-10d2": the modifier comes first and the dice are taken off it.
-  subtract?: boolean;
   total: number;
   kind: "attack" | "heal";
   amount: number;
@@ -89,50 +86,91 @@ export function cardSvg(c: CardInput, webDir?: string): string {
   const heal = c.kind === "heal";
   const verb = heal ? "HEALS" : "ATTACKS";
 
-  // Dice row: as many as fit, sized to the count; past 10 dice, two rows.
-  const n = Math.max(1, c.rolls.length);
-  const rows = n > 10 ? 2 : 1;
-  const perRow = Math.ceil(n / rows);
-  // "19 − …": the number in front takes some of the row.
-  const lead = c.subtract && c.rolls.length ? 62 + 23 * String(c.modifier).length : 0;
-  // Shrink to fit so the row never runs into the total.
-  const slot = (570 - lead) / perRow;
-  const size = Math.floor(Math.min(rows > 1 ? 46 : 92, slot * 0.84));
-  const gap = Math.min(16, slot - size);
-  const height = rows * size + (rows - 1) * gap;
-  const diceY = 170;
-  const midY = (fs: number) => diceY + height / 2 + fs * 0.36;
-  const dropped = new Set(c.dropped ?? []);
-  const kept = c.rolls.filter((_, i) => !dropped.has(i));
-  const best = kept.length ? Math.max(...kept) : 0;
-  let x = 60;
-  const dice: string[] = [];
-  if (c.rolls.length === 0) {
-    dice.push(`<text x="${x}" y="${diceY + 62}" font-family="${FONT}" font-size="54" font-weight="bold" fill="#f1f3f7">${c.total}</text>`);
-    x += 90;
-  }
-  if (c.subtract && c.rolls.length) {
-    dice.push(`<text x="${x}" y="${midY(36)}" font-family="${FONT}" font-size="36" font-weight="bold" fill="#cfd3dc">${c.modifier} −</text>`);
-    x += lead;
-  }
-  const rowX = x;
-  c.rolls.forEach((v, i) => {
-    const dx = rowX + (i % perRow) * (size + gap);
-    const dy = diceY + Math.floor(i / perRow) * (size + gap);
-    dice.push(die(dx, dy, size, v, c.sides, accent, !c.subtract && !dropped.has(i) && c.rolls.length > 1 && v === best && v === c.sides && c.sides > 1, dropped.has(i)));
+  // The roll as written: numbers, + and −, and each die as it landed. Sized
+  // to fit beside the total; with many dice (past 46px), two rows.
+  const parsed = parseDice(c.dice) ?? { terms: [{ kind: "flat" as const, sign: 1 as const, value: c.total }] };
+  type Tok = { kind: "die"; i: number; sides: number; plus: boolean } | { kind: "text"; text: string; op: boolean };
+  const toks: Tok[] = [];
+  let di = 0;
+  parsed.terms.forEach((t, ti) => {
+    if (ti > 0 || t.sign < 0) toks.push({ kind: "text", text: t.sign < 0 ? "−" : "+", op: true });
+    if (t.kind === "flat") toks.push({ kind: "text", text: String(t.value), op: false });
+    else for (let k = 0; k < t.count; k++) toks.push({ kind: "die", i: di++, sides: t.sides, plus: t.sign > 0 });
   });
-  if (c.rolls.length) x = rowX + perRow * (size + gap);
-  // Keep highest/lowest: say what counted, under the dice.
-  const keep = /k([hl])(\d+)/.exec(c.dice);
-  if (keep && dropped.size) {
-    const n = Number(keep[2]);
-    const what = `${keep[1] === "h" ? "Highest" : "Lowest"} ${n === 1 ? "die" : `${n} dice`} kept${n === 1 ? (keep[1] === "h" ? " · advantage" : " · disadvantage") : ""}`;
-    dice.push(`<text x="60" y="${diceY + height + 24}" font-family="${FONT}" font-size="15" fill="#9aa1b2">${esc(what)}</text>`);
+  const diceCount = toks.filter((t) => t.kind === "die").length;
+  const fsFor = (size: number) => (diceCount ? Math.max(28, Math.min(46, size * 0.5)) : 54);
+  const gapFor = (size: number) => Math.min(16, Math.max(4, size * 0.19));
+  const tokW = (t: Tok, size: number) => (t.kind === "die" ? size + gapFor(size) : t.text.length * fsFor(size) * 0.62 + (t.op ? 18 : 12));
+  const ROW_W = 570;
+  // Rows filled up to `limit` wide; an operator never ends a row.
+  const wrap = (size: number, limit: number) => {
+    const rows: Tok[][] = [[]];
+    let w = 0;
+    toks.forEach((t, k) => {
+      const tw = tokW(t, size) + (t.kind === "text" && t.op && toks[k + 1] ? tokW(toks[k + 1]!, size) : 0);
+      if (w + tw > limit && rows.at(-1)!.length) rows.push([]), (w = 0);
+      rows.at(-1)!.push(t);
+      w += tokW(t, size);
+    });
+    return rows;
+  };
+  const widest = (rows: Tok[][], size: number) => Math.max(...rows.map((r) => r.reduce((a, t) => a + tokW(t, size), 0)));
+  // One row while the dice stay readable (34px+); else two even rows.
+  let size = 92;
+  let rows = wrap(size, ROW_W);
+  const fits = (n: number, sz: number) => {
+    const total = toks.reduce((a, t) => a + tokW(t, sz), 0);
+    const r = n === 1 ? wrap(sz, Infinity) : wrap(sz, total / 2 + sz);
+    return r.length <= n && widest(r, sz) <= ROW_W ? r : null;
+  };
+  found: {
+    for (let sz = 92; sz >= 34; sz -= 2) {
+      const r = fits(1, sz);
+      if (r) ((size = sz), (rows = r));
+      if (r) break found;
+    }
+    for (let sz = 46; sz >= 16; sz -= 2) {
+      const r = fits(2, sz);
+      if (r) ((size = sz), (rows = r));
+      if (r) break found;
+    }
   }
-  if (c.modifier !== 0 && !c.subtract) {
-    const fs = Math.max(28, Math.min(46, size * 0.5));
-    dice.push(`<text x="${x + 4}" y="${midY(fs)}" font-family="${FONT}" font-size="${fs}" font-weight="bold" fill="#cfd3dc">${c.modifier > 0 ? "+" : "−"}${Math.abs(c.modifier)}</text>`);
-    x += Math.max(60, size * 0.9);
+  const gap = gapFor(size);
+  const fs = fsFor(size);
+  const rowH = diceCount ? size : 64;
+  const height = rows.length * rowH + (rows.length - 1) * gap;
+  const diceY = 170;
+  const dropped = new Set(c.dropped ?? []);
+  const dice: string[] = [];
+  let x = 60;
+  let right = 60;
+  rows.forEach((row, r) => {
+    x = 60;
+    const y = diceY + r * (rowH + gap);
+    for (const t of row) {
+      if (t.kind === "die") {
+        const v = c.rolls[t.i] ?? 0;
+        // A natural max on a die that adds (not on one-sided dice, or a lone die).
+        const best = t.plus && !dropped.has(t.i) && diceCount > 1 && v === t.sides && t.sides > 1;
+        dice.push(die(x, y, size, v, t.sides, accent, best, dropped.has(t.i)));
+      } else {
+        const tx = x + (t.op ? 4 : 0);
+        dice.push(`<text x="${tx}" y="${y + rowH / 2 + fs * 0.36}" font-family="${FONT}" font-size="${fs}" font-weight="bold" fill="${diceCount ? "#cfd3dc" : "#f1f3f7"}">${esc(t.text)}</text>`);
+      }
+      x += tokW(t, size);
+    }
+    right = Math.max(right, x);
+  });
+  x = right;
+  // Keep highest/lowest: say what counted, under the dice.
+  const keeps = parsed.terms.filter((t) => t.kind === "dice" && t.keep);
+  if (keeps.length && dropped.size) {
+    const k = keeps[0]!;
+    const what =
+      keeps.length > 1 || k.kind !== "dice" || !k.keep
+        ? "Struck-out dice don't count"
+        : `${k.keep.mode === "h" ? "Highest" : "Lowest"} ${k.keep.n === 1 ? "die" : `${k.keep.n} dice`} kept${k.keep.n === 1 ? (k.keep.mode === "h" ? " · advantage" : " · disadvantage") : ""}`;
+    dice.push(`<text x="60" y="${diceY + height + 24}" font-family="${FONT}" font-size="15" fill="#9aa1b2">${esc(what)}</text>`);
   }
 
   // Total badge on the right of the dice.
@@ -227,7 +265,24 @@ export async function renderCard(c: CardInput, webDir?: string): Promise<Buffer>
 
 // Unicode die faces for d6 rolls in the text version of the message.
 // Dice that didn't count (keep highest/lowest) are struck through.
-export function diceEmoji(rolls: number[], sides: number, dropped: number[] = []) {
+export function diceEmoji(rolls: number[], sides: number, dropped: number[] = [], offset = 0) {
   const face = (v: number) => (sides === 6 ? "⚀⚁⚂⚃⚄⚅"[v - 1]! : `\`${v}\``);
-  return rolls.map((v, i) => (dropped.includes(i) ? `~~${face(v)}~~` : face(v))).join(" ");
+  return rolls.map((v, i) => (dropped.includes(i + offset) ? `~~${face(v)}~~` : face(v))).join(" ");
+}
+
+// The roll as text, as written: "⚃ ⚁ + `3` − 1".
+export function rollText(dice: string, rolls: number[], dropped: number[] = []) {
+  const parsed = parseDice(dice);
+  if (!parsed) return rolls.join(" ");
+  let at = 0;
+  return parsed.terms
+    .map((t, i) => {
+      const op = i > 0 || t.sign < 0 ? `${t.sign < 0 ? "−" : "+"} ` : "";
+      if (t.kind === "flat") return `${op}${t.value}`;
+      const mine = rolls.slice(at, at + t.count);
+      const text = diceEmoji(mine, t.sides, dropped, at);
+      at += t.count;
+      return `${op}${text}`;
+    })
+    .join(" ");
 }

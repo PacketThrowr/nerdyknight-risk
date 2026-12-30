@@ -4,9 +4,8 @@ import { eq } from "drizzle-orm";
 import type { Config } from "../config.js";
 import type { Db } from "../db/client.js";
 import { submissions, taskGroups, tasks, teams, territories, users } from "../db/schema.js";
-import { parseDice } from "../game/dice.js";
 import { SCREENSHOT_MIME, screenshotDir } from "../game/submit.js";
-import { diceEmoji, renderCard } from "./card.js";
+import { renderCard, rollText } from "./card.js";
 import type { FileUpload, MessagePayload } from "./rest.js";
 
 // Message components.
@@ -95,7 +94,6 @@ export async function claimPost(c: Claim, config: Config, staffRoleId: string | 
 export async function rollMessage(c: Claim, config: Config, onCardError: (err: unknown) => void): Promise<{ payload: MessagePayload; files: FileUpload[] }> {
   const r = c.sub.result!;
   const t = c.target!;
-  const dice = parseDice(r.dice) ?? { count: 0, sides: 0, modifier: 0 };
   const heal = r.kind === "heal";
   const outcome = r.captured
     ? `🏴 **CAPTURED!** ${c.team.name} takes **${t.name}**${c.previousOwner ? ` from ${c.previousOwner.name}` : ""} with ${r.hpAfter}/${t.maxHp} HP.`
@@ -121,11 +119,8 @@ export async function rollMessage(c: Claim, config: Config, onCardError: (err: u
         task: c.task.name,
         territory: t.name,
         dice: r.dice,
-        sides: dice.sides,
         rolls: r.rolls,
         dropped: r.dropped,
-        modifier: dice.modifier,
-        subtract: !!dice.subtract,
         total: r.total,
         kind: r.kind,
         amount: r.amount,
@@ -154,7 +149,7 @@ export async function rollMessage(c: Claim, config: Config, onCardError: (err: u
           author: { name: `${c.team.name} ${heal ? "heals" : "attacks"} ${t.name}`, icon_url: godUrl(config, c.team.god) },
           title: `🎲 ${c.task.name}: ${r.dice} → ${r.total}`,
           description: [
-            `${dice.subtract ? `${dice.modifier} − ` : ""}${diceEmoji(r.rolls, dice.sides, r.dropped)}${dice.modifier && !dice.subtract ? ` ${dice.modifier > 0 ? "+" : "−"} ${Math.abs(dice.modifier)}` : ""} = **${r.total}**`,
+            `${r.rolls.length ? `${rollText(r.dice, r.rolls, r.dropped)} = ` : ""}**${r.total}**`,
             `${heal ? "Healing" : "Damage"}: **${r.amount}** · ${hpLine}`,
             outcome,
           ].join("\n"),
